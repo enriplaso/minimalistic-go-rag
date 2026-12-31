@@ -1,0 +1,68 @@
+x-ragserver: &ragserver
+  image: minimalistic-go-rag
+  environment:
+    PORT: "8080"
+    LLM_URL: http://llm:8080/v1
+    EMBED_URL: http://embed:8080/v1
+    QDRANT_ADDR: qdrant:6334
+    COLLECTION: company_docs
+    TOP_K: "5"
+    MIN_SCORE: "0.3"
+    CHUNK_SIZE: "1500"
+    CHUNK_OVERLAP: "200"
+    COMPANY_NAME: ${COMPANY_NAME:-ACME}
+
+x-llama: &llama
+  image: ghcr.io/ggml-org/llama.cpp:server
+  environment:
+    LLAMA_CACHE: /models
+  volumes:
+    - models:/models
+  restart: unless-stopped
+
+services:
+  ragserver:
+    <<: *ragserver
+    build: .
+    command: ["serve"]
+    ports:
+      - "8080:8080"
+    depends_on:
+      llm:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    restart: unless-stopped
+
+  # One-off job: docker compose run --rm ingest
+  ingest:
+    <<: *ragserver
+    command: ["ingest", "/data"]
+    profiles: ["jobs"]
+    volumes:
+      - ./data:/data:ro
+    depends_on:
+      embed:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+
+  llm:
+    <<: *llama
+    command: ["-hf", "Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M", "--parallel", "4", "--ctx-size", "16384"]
+
+  embed:
+    <<: *llama
+    command: ["-hf", "ggml-org/bge-m3-Q8_0-GGUF", "--embedding", "--pooling", "cls", "--ctx-size", "8192", "--batch-size", "2048", "--ubatch-size", "2048"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    volumes:
+      - qdrant:/qdrant/storage
+    restart: unless-stopped
+
+volumes:
+  models:
+  qdrant:
