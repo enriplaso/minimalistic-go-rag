@@ -1,2 +1,315 @@
 # minimalistic-go-rag
-A minimalistic RAG chat service in Go: llama.cpp, Qdrant and Docker Compose, nothing more.  Ask questions in natural language and get answers grounded in your own documents (company handbook, policies, product docs) from a small, self-hosted LLM. No external APIs, no data leaves your servers.
+
+A minimalistic RAG chat service in Go: llama.cpp, Qdrant and Docker Compose, nothing more.
+
+Ask questions in natural language and get answers grounded in your own documents (company handbook, policies, product docs) from a small, self-hosted LLM. No external APIs, no data leaves your servers.
+
+## How it works
+
+```mermaid
+flowchart LR
+    U[Client] --> API[ragserver serve]
+    API -- 1. embed question --> E[Embedding model<br/>llama.cpp]
+    API -- 2. find similar chunks --> Q[(Qdrant)]
+    API -- 3. question + chunks --> L[Chat model<br/>llama.cpp]
+    I[ragserver ingest] -- chunk + embed --> E
+    I -- store chunks --> Q
+```
+
+Everything runs from one Go binary, `ragserver`, with two subcommands:
+
+| Command                     | What it does                                        | Runs                           |
+|-----------------------------|-----------------------------------------------------|--------------------------------|
+| `ragserver serve`           | HTTP server that answers chat questions             | Continuously, N replicas       |
+| `ragserver ingest <folder>` | Reads documents, chunks, embeds, stores in Qdrant   | Once, then exits               |
+
+1. **Ingest** (once, or whenever documents change): documents are split into chunks, embedded, and stored in Qdrant.
+2. **Ask**: the question is embedded, the most similar chunks are retrieved, and both go to the chat model, which answers using only that context.
+
+## Features
+
+- One small Go binary (`serve` + `ingest`), standard library HTTP server
+- Streaming answers via Server-Sent Events
+- Sources returned with every answer
+- Multilingual (German and English out of the box)
+- Runs on CPU; GPU optional
+- Stateless API: scale horizontally with replicas
+
+## Requirements
+
+- Docker and Docker Compose
+- ~6 GB RAM for the default models
+- Go 1.23+ (only for local development)
+
+## Quick start
+
+```bash
+git clone https://github.com/<your-user>/minimalistic-go-rag.git
+cd minimalistic-go-rag
+
+# start everything (first run downloads the models, ~2 GB)
+docker compose up -d
+
+# put your documents (.md, .txt) in ./data, then index them
+# (runs "ragserver ingest /data" once, then the container exits)
+docker compose run --rm ingest
+
+# ask a question
+curl -N -X POST http://localhost:8080/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "How many vacation days do I get?"}'
+```
+
+> PDFs and Word files: convert them to Markdown first, e.g. with [Docling](https://github.com/docling-project/docling): `docling handbook.pdf --to md --output data/`
+
+### Running without Docker
+
+With the model servers and Qdrant running (e.g. `docker compose up -d llm embed qdrant`):
+
+```bash
+go run ./cmd/ragserver ingest ./data   # index documents
+go run ./cmd/ragserver serve           # start the server on :8080
+
+# or build the binary
+go build -o bin/ragserver ./cmd/ragserver
+./bin/ragserver serve
+```
+
+Both subcommands read the same environment variables (see [Configuration](#configuration)).
+
+## Design decision: one binary, two subcommands
+
+Serving questions and ingesting documents could live in one server process (an upload endpoint) or in two separate programs. This project uses a middle way: **one binary with two subcommands**, deployed from **one Docker image** with different start commands:
+
+```yaml
+ragserver:
+  image: minimalistic-go-rag
+  command: ["serve"]
+ingest:
+  image: minimalistic-go-rag
+  command: ["ingest", "/data"]
+```
+
+Why:
+
+- **One codebase, one image, one release.** Both subcommands share the same packages (embedding client, chunker, Qdrant access), so they can never drift apart, for example by using different embedding models or chunk settings.
+- **Bulk ingest never slows down chat.** Re-indexing thousands of documents keeps the embedding model busy for minutes. As a separate one-off job, it doesn't compete with live users the way it would inside the server.
+- **It scales safely.** `serve` runs as many replicas as needed. `ingest` runs exactly once per job. Inside a replicated server, a "re-index everything" request could run several times, or on whichever replica receives it.
+- **Different lifecycles, different deployment.** `serve` is a long-running service; `ingest` is a job (`docker compose run`, a Kubernetes Job or CronJob, or a CI step when documents change).
+- **No admin endpoint needed to start.** Changing what the bot knows doesn't require a public upload endpoint and the extra authentication it would need.
+
+**Later:** an admin `POST /api/documents` endpoint for single uploads can be added to `serve` without restructuring, since it reuses the same `internal/ingest` package. Bulk re-indexing stays a job.
+
+## Re-running ingest
+
+`ragserver ingest` is **idempotent**: you can run it as often as you like (nightly, on every document change in CI, or by hand). Each run brings Qdrant in line with the documents in the folder, without duplicates.
+
+```bash
+ragserver ingest ./data            # incremental: only new or changed files
+ragserver ingest ./data --prune    # also remove chunks of files that were deleted
+ragserver ingest ./data --rebuild  # full rebuild into a new collection, then switch over
+```
+
+### How it works
+
+| Mechanism | What it does | Why |
+|---|---|---|
+| **Deterministic chunk IDs** | Each chunk's ID is derived from `hash(doc_path + "#" + chunk_index)` | Re-inserting a chunk overwrites it instead of creating a duplicate. Duplicates would crowd other relevant chunks out of the results. |
+| **Replace per document** | For a changed file, all its points (`doc_id`) are deleted, then its new chunks inserted | Handles edits, including documents that got shorter, so no stale chunks remain. |
+| **Content hash** | Each chunk stores the file's SHA-256 in its payload; unchanged files are skipped | Re-runs only embed what changed, so a run with no changes finishes in seconds. |
+| **`--prune`** | Deletes chunks whose source file no longer exists | Removed documents stop influencing answers. It's opt-in so pointing ingest at a partial folder by mistake doesn't wipe the index. |
+| **`--rebuild` with an alias** | Builds into a new collection (e.g. `company_docs_20261230`), then atomically points the `company_docs` alias to it and deletes the old one | Users never see an empty or half-built index. Use it after changing the embedding model or chunk settings. |
+
+`ragserver serve` always queries the alias (`COLLECTION`), never a concrete collection, so switches are invisible to users.
+
+### Rules
+
+- **Run one ingest at a time.** Two concurrent runs can interleave deletes and inserts. Start ingest from a single place, e.g. a Kubernetes CronJob with `concurrencyPolicy: Forbid` or one CI pipeline. `ingest` also takes a lock at startup and exits if another run holds it.
+- **Use `--rebuild` whenever the embedding model or chunk settings change.** Vectors from different models, or chunks cut differently, must not be mixed in one collection.
+
+## API
+
+### `POST /api/chat`
+
+```json
+{
+  "message": "How many vacation days do I get?",
+  "history": [
+    { "role": "user", "content": "Hi" },
+    { "role": "assistant", "content": "Hello! How can I help?" }
+  ]
+}
+```
+
+Streams Server-Sent Events:
+
+```
+event: sources
+data: {"sources": ["hr-handbook.md"]}
+
+event: token
+data: {"text": "You get"}
+
+event: done
+data: {}
+```
+
+`history` is optional. The API keeps no state, so the client sends recent messages with each request.
+
+### `GET /health`
+
+Returns `200 OK` when the service is up.
+
+## Configuration
+
+All settings are environment variables (see `docker-compose.yml`).
+
+| Variable        | Default               | Description                              |
+|-----------------|-----------------------|------------------------------------------|
+| `PORT`          | `8080`                | API port                                 |
+| `LLM_URL`       | `http://llm:8080/v1`  | OpenAI-compatible chat endpoint          |
+| `EMBED_URL`     | `http://embed:8080/v1`| OpenAI-compatible embeddings endpoint    |
+| `QDRANT_ADDR`   | `qdrant:6334`         | Qdrant gRPC address                      |
+| `COLLECTION`    | `company_docs`        | Qdrant collection alias (see [Re-running ingest](#re-running-ingest)) |
+| `TOP_K`         | `5`                   | Chunks retrieved per question            |
+| `MIN_SCORE`     | `0.3`                 | Minimum similarity for a chunk to count  |
+| `CHUNK_SIZE`    | `1500`                | Max characters per chunk (ingest)        |
+| `CHUNK_OVERLAP` | `200`                 | Overlap between chunks (ingest)          |
+| `COMPANY_NAME`  | `ACME`                | Used in the system prompt                |
+
+### Models
+
+| Role       | Default                              | Size    |
+|------------|--------------------------------------|---------|
+| Chat       | Qwen2.5-1.5B-Instruct (Q4_K_M, GGUF) | ~1 GB   |
+| Embeddings | bge-m3 (GGUF)                        | ~0.6 GB |
+
+Any GGUF model works. Change the `-hf` argument of the `llm` or `embed` service in `docker-compose.yml`. If you change the embedding model, run `ragserver ingest ./data --rebuild`, since vectors from different models aren't compatible.
+
+## Project structure
+
+```
+.
+├── cmd/
+│   └── ragserver/
+│       └── main.go       # entry point: subcommands + wiring (composition root)
+├── internal/
+│   ├── rag/              # core: chat use case, ports, prompt building
+│   ├── ingest/           # core: ingest use case, its ports, Markdown-aware chunker
+│   ├── adapters/
+│   │   ├── llamacpp/     # Embedder + ChatModel (OpenAI-compatible API)
+│   │   ├── qdrant/       # VectorStore
+│   │   └── files/        # document loader (reads .md / .txt from a folder)
+│   └── server/           # HTTP handlers + SSE streaming (driving adapter)
+├── data/                 # your documents (git-ignored)
+├── Dockerfile            # builds one image containing ragserver
+└── docker-compose.yml
+```
+
+`cmd/` holds the program's entry point and stays thin. The logic lives in `internal/`, which Go keeps private to this repository. See [Architecture](#architecture-ports-and-adapters) for how the packages depend on each other.
+
+## Architecture: ports and adapters
+
+The code follows a hexagonal (ports and adapters) architecture. The core logic doesn't know about Qdrant, llama.cpp or HTTP. It declares what it needs as small Go interfaces (**ports**), and the infrastructure code implements them (**adapters**).
+
+```mermaid
+flowchart LR
+    H[server<br/>HTTP + SSE] --> C
+    CLI[cmd/ragserver<br/>ingest command] --> I
+    subgraph core [Core: no infrastructure imports]
+        C[rag.Service]
+        I[ingest.Service]
+    end
+    C -. Embedder .-> L[adapters/llamacpp]
+    C -. ChatModel .-> L
+    C -. VectorStore .-> Q[adapters/qdrant]
+    I -. Embedder .-> L
+    I -. VectorStore .-> Q
+    I -. Loader .-> F[adapters/files]
+```
+
+### Ports
+
+Defined in the core packages, where they're used:
+
+```go
+// internal/rag/ports.go
+type Embedder interface {
+    Embed(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+type VectorStore interface {
+    Search(ctx context.Context, vector []float32, limit int) ([]Chunk, error)
+}
+
+type ChatModel interface {
+    Stream(ctx context.Context, msgs []Message, onToken func(string) error) error
+}
+```
+
+### Wiring
+
+All concrete types meet in one place, `cmd/ragserver/main.go`:
+
+```go
+embedder := llamacpp.NewEmbedder(cfg.EmbedURL)
+chat     := llamacpp.NewChat(cfg.LLMURL)
+store    := qdrant.New(qdrantClient, cfg.Collection)
+
+svc := rag.NewService(embedder, store, chat, cfg.TopK)
+http.ListenAndServe(":"+cfg.Port, server.New(svc))
+```
+
+No dependency injection framework: dependencies are passed to constructors by hand.
+
+### Why
+
+- **Testable core.** The RAG and ingest logic can be tested with tiny in-memory fakes. No Qdrant, no model, no network, and tests run in milliseconds.
+- **Swappable infrastructure.** Replacing Qdrant with pgvector, or llama.cpp with Ollama or a hosted API, means writing one new adapter. The core and the HTTP layer don't change.
+- **Clear dependency direction.** Adapters depend on the core, never the other way round. Infrastructure details can't leak into the business logic.
+- **Idiomatic Go.** Go has no classes, but structs, methods and implicitly satisfied interfaces give the same separation. An adapter doesn't declare which interface it implements; matching method signatures are enough.
+
+### Conventions
+
+- **Define interfaces where they're consumed** (in `rag`, `ingest`), not where they're implemented.
+- **Accept interfaces, return structs:** constructors take ports as parameters and return concrete types.
+- **Keep ports small** (1 to 3 methods), so they're easy to fake.
+- **Add an interface only when needed:** for a real second implementation or a test fake. Not every struct gets one.
+
+## Testing
+
+```bash
+go test ./...                          # unit tests: core with fakes, HTTP with httptest
+go test -tags=integration ./...        # also adapter tests against real Qdrant and llama.cpp
+```
+
+| Layer | How it's tested |
+|---|---|
+| Core (`rag`, `ingest`) | Unit tests with in-memory fakes for every port |
+| HTTP (`server`) | `net/http/httptest` with a fake service, including SSE output |
+| Adapters (`adapters/*`) | Integration tests against real services (e.g. via `testcontainers-go`), behind the `integration` build tag so they don't run on every `go test` |
+
+## Scaling
+
+`ragserver serve` is stateless, so scale it freely. The chat model is the bottleneck:
+
+```bash
+docker compose up -d --scale ragserver=3 --scale llm=2
+```
+
+Never scale `ingest`: it's a one-off job that should run exactly once per indexing run.
+
+- Each `llm` replica serves several chats in parallel (`--parallel` flag).
+- In production, run on Kubernetes with a HorizontalPodAutoscaler, or any container platform.
+- With a GPU, use a CUDA image of llama.cpp and expect 10× or faster responses.
+
+## Tips for better answers
+
+- **Read your chunks.** If a chunk doesn't make sense on its own, it won't be retrieved well.
+- **Keep headings in your documents.** The ingester adds the heading path to each chunk.
+- **Build a test set** of 20 to 30 real questions with known answers, and re-check it after every change.
+- **Small knowledge base?** Under ~10k tokens, putting everything in the system prompt can be simpler than RAG.
+
+## License
+
+MIT
