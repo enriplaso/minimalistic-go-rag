@@ -313,3 +313,38 @@ Never scale `ingest`: it's a one-off job that should run exactly once per indexi
 ## License
 
 MIT
+
+## Development log
+
+How this project is being built, step by step, and why in this order.
+
+### Progress
+
+- [x] **1. Project structure and configuration:** Go module, `serve` and `ingest` subcommands, environment variables, Dockerfile and Compose files. `serve` only answers `GET /health` so far.
+- [x] **2. Ingest types and ports:** `Document`, `Chunk`, and the `Loader`, `Embedder` and `VectorStore` interfaces
+- [x] **3. Chunker**, with unit tests
+- [x] **4. Ingest service**, tested with in-memory fakes
+- [ ] **5. `files` adapter:** reads `.md` and `.txt` files from a folder
+- [ ] **6. `llamacpp` adapter:** embeddings
+- [ ] **7. `qdrant` adapter:** stores and replaces chunks
+- [ ] **8. Working `ragserver ingest`**, run against the real services
+- [ ] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
+- [ ] **10. Ingest extras:** `--prune`, `--rebuild` and the lock
+
+### Decisions
+
+**Ingest before RAG.** RAG searches Qdrant, so without ingested documents there is nothing real to test it against. Ingest also settles what is stored with each chunk (text, source file, heading path), which RAG then reads.
+
+**Service before adapters.** The core decides what its ports look like. Starting with the Qdrant adapter would shape the interface around Qdrant's API and leak those details into the core. It is also faster to work on: with in-memory fakes, the logic can be tested without Docker or models. The risk is that a port doesn't quite fit the real system, but the interfaces are small, so changing one later is cheap.
+
+**Chunker first within the core.** It is pure Go with no dependencies, and chunk quality has a large effect on answer quality.
+
+**Folder only, no upload API yet.** New documents are added by copying them into `data/` and running ingest again. An upload endpoint needs authentication, and its files must also end up in the folder, or `--rebuild` would lose them. To keep the option open, the ingest service processes one document at a time, so an endpoint can reuse it.
+
+**`--prune`, `--rebuild` and the lock last.** They build on the basic flow, so that has to work end to end first.
+
+**Chunk IDs are UUIDs.** Qdrant only accepts UUIDs or integers as IDs, so the hash of path and chunk index is formatted as a UUID. Paths are relative to the ingested folder and use forward slashes, so every machine produces the same IDs.
+
+**The heading path is stored separately from the text.** Both are embedded together, but `CHUNK_SIZE` only limits the text, so long headings do not shrink the chunks.
+
+**Embed first, then replace.** All chunks of a document are embedded before the store is touched. If the model fails, the old version stays searchable and the next run tries again.
