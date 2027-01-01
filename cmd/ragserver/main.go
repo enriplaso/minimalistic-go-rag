@@ -16,6 +16,7 @@ import (
 	"github.com/enriplaso/minimalistic-go-rag/internal/adapters/llamacpp"
 	"github.com/enriplaso/minimalistic-go-rag/internal/adapters/qdrant"
 	"github.com/enriplaso/minimalistic-go-rag/internal/core/ingest"
+	"github.com/enriplaso/minimalistic-go-rag/internal/core/rag"
 	"github.com/enriplaso/minimalistic-go-rag/internal/server"
 )
 
@@ -54,9 +55,22 @@ func run(ctx context.Context, args []string) error {
 }
 
 func runServe(ctx context.Context, cfg config) error {
+	client, err := qdrant.NewClient(cfg.QdrantAddr)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	svc := rag.NewService(
+		llamacpp.NewEmbedder(cfg.EmbedURL),
+		qdrant.New(client, cfg.Collection),
+		llamacpp.NewChat(cfg.LLMURL),
+		rag.Options{TopK: cfg.TopK, MinScore: float32(cfg.MinScore), CompanyName: cfg.CompanyName},
+	)
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.New(),
+		Handler:           server.New(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -98,5 +112,8 @@ func runIngest(ctx context.Context, cfg config, folder string) error {
 	stats, err := svc.IngestFolder(ctx, folder)
 	log.Printf("%d documents indexed, %d unchanged, in %s",
 		stats.Indexed, stats.Skipped, time.Since(start).Round(time.Millisecond))
+	if err == nil && stats == (ingest.Stats{}) {
+		log.Printf("nothing to index: no .md or .txt files found in %s", folder)
+	}
 	return err
 }

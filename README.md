@@ -163,7 +163,16 @@ event: done
 data: {}
 ```
 
-`history` is optional. The API keeps no state, so the client sends recent messages with each request.
+`sources` is empty if no document matches the question. If something fails while answering, the stream ends with an `error` event instead of `done`:
+
+```
+event: error
+data: {"error": "the answer could not be generated"}
+```
+
+Errors before the first event are returned as JSON (`{"error": "..."}`) with status `400` for an invalid request or `502` if a model or Qdrant is not available.
+
+`message` may have at most 1000 characters. `history` is optional. The API keeps no state, so the client sends recent messages with each request. Only the latest 1500 characters of them are used, and only `message` is used to search the documents.
 
 ### `GET /health`
 
@@ -181,10 +190,12 @@ All settings are environment variables (see `docker-compose.yml`).
 | `QDRANT_ADDR`   | `qdrant:6334`         | Qdrant gRPC address                      |
 | `COLLECTION`    | `company_docs`        | Qdrant collection alias (see [Re-running ingest](#re-running-ingest)) |
 | `TOP_K`         | `5`                   | Chunks retrieved per question            |
-| `MIN_SCORE`     | `0.3`                 | Minimum similarity for a chunk to count  |
+| `MIN_SCORE`     | `0.45`                | Minimum similarity for a chunk to count  |
 | `CHUNK_SIZE`    | `1500`                | Max characters per chunk (ingest)        |
 | `CHUNK_OVERLAP` | `200`                 | Overlap between chunks (ingest)          |
 | `COMPANY_NAME`  | `ACME`                | Used in the system prompt                |
+
+If you raise `TOP_K` or `CHUNK_SIZE`, also raise `--ctx-size` of the `llm` service. Documents, history, question and answer share the context of a chat, which is `--ctx-size` divided by `--parallel` (4096 tokens by default).
 
 ### Models
 
@@ -266,7 +277,7 @@ embedder := llamacpp.NewEmbedder(cfg.EmbedURL)
 chat     := llamacpp.NewChat(cfg.LLMURL)
 store    := qdrant.New(qdrantClient, cfg.Collection)
 
-svc := rag.NewService(embedder, store, chat, cfg.TopK)
+svc := rag.NewService(embedder, store, chat, rag.Options{TopK: cfg.TopK, MinScore: float32(cfg.MinScore), CompanyName: cfg.CompanyName})
 http.ListenAndServe(":"+cfg.Port, server.New(svc))
 ```
 
@@ -338,7 +349,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **6. `llamacpp` adapter:** embeddings
 - [x] **7. `qdrant` adapter:** stores and replaces chunks
 - [x] **8. Working `ragserver ingest`**, run against the real services
-- [ ] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
+- [x] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
 - [ ] **10. Ingest extras:** `--prune`, `--rebuild` and the lock
 
 ### Decisions
@@ -368,3 +379,9 @@ How this project is being built, step by step, and why in this order.
 **Overwrite instead of delete and insert.** The first plan was to delete all chunks of a changed document and then insert the new ones. If the insert failed, the document would be missing from the answers until the next run. Overwriting avoids that gap. Writing the first chunk last, and reading the document hash only from that chunk, marks the document as complete.
 
 **Official Qdrant client.** It is the first external dependency, and it raised the minimum version from Go 1.23 to 1.26.
+
+**`MIN_SCORE` is 0.45.** In a test with 13 chunks and 19 questions in German and English, the right chunk always scored 0.48 or more, and questions without an answer in the documents 0.44 or less. The first default of 0.3 let unrelated chunks through. The value depends on the embedding model and the documents, so check it with your own.
+
+**The main rules are repeated after the question.** Four wordings of the prompt were compared on 12 questions. Only the one that repeats "answer only from the documents" next to the question kept the default model from using its own knowledge (e.g. for "What is the capital of France?"). It still mixes up languages at times and misses some answers, which a larger model should improve.
+
+**The client sees no error details.** They are written to the log, since they can contain internal addresses.

@@ -7,7 +7,7 @@ x-ragserver: &ragserver
     QDRANT_ADDR: qdrant:6334
     COLLECTION: company_docs
     TOP_K: "5"
-    MIN_SCORE: "0.3"
+    MIN_SCORE: "0.45"
     CHUNK_SIZE: "1500"
     CHUNK_OVERLAP: "200"
     COMPANY_NAME: ${COMPANY_NAME:-ACME}

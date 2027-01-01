@@ -27,8 +27,8 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TopK != 7 || cfg.MinScore != 0.3 {
-		t.Errorf("TopK = %d, MinScore = %v, want 7 and the default 0.3", cfg.TopK, cfg.MinScore)
+	if cfg.TopK != 7 || cfg.MinScore != 0.45 {
+		t.Errorf("TopK = %d, MinScore = %v, want 7 and the default 0.45", cfg.TopK, cfg.MinScore)
 	}
 
 	for key, value := range map[string]string{"TOP_K": "0", "CHUNK_SIZE": "abc", "CHUNK_OVERLAP": "1500"} {

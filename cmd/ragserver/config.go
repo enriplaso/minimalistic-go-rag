@@ -34,7 +34,7 @@ func loadConfig() (config, error) {
 
 	var errTopK, errScore, errSize, errOverlap error
 	cfg.TopK, errTopK = envParse("TOP_K", 5, strconv.Atoi)
-	cfg.MinScore, errScore = envParse("MIN_SCORE", 0.3, func(s string) (float64, error) {
+	cfg.MinScore, errScore = envParse("MIN_SCORE", 0.45, func(s string) (float64, error) {
 		return strconv.ParseFloat(s, 64)
 	})
 	cfg.ChunkSize, errSize = envParse("CHUNK_SIZE", 1500, strconv.Atoi)

@@ -14,6 +14,7 @@ import (
 	"github.com/qdrant/go-client/qdrant"
 
 	"github.com/enriplaso/minimalistic-go-rag/internal/core/ingest"
+	"github.com/enriplaso/minimalistic-go-rag/internal/core/rag"
 )
 
 // The tests need a running Qdrant, see docker-compose.dev.yml:
@@ -164,5 +165,33 @@ func TestReplaceRejectsOtherDimensions(t *testing.T) {
 	}
 	if n := len(storedTexts(t, s, 1)); n != 2 {
 		t.Errorf("%d chunks left, want the old 2", n)
+	}
+}
+
+func TestSearch(t *testing.T) {
+	s := newTestStore(t)
+	search := func() []rag.Chunk {
+		t.Helper()
+		chunks, err := s.Search(context.Background(), []float32{2, 0, 0}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return chunks
+	}
+	if got := search(); len(got) != 0 {
+		t.Errorf("got %v from an empty store, want nothing", got)
+	}
+
+	replace(t, s, 1, newChunks(1, 3, "v1")) // vectors (1,0,0), (1,1,0) and (1,2,0)
+	got := search()
+	if len(got) != 2 {
+		t.Fatalf("got %d chunks, want 2", len(got))
+	}
+	if got[0].Score < 0.999 || got[1].Score > 0.72 {
+		t.Errorf("scores = %v and %v, want about 1 and 0.71", got[0].Score, got[1].Score)
+	}
+	got[0].Score = 0
+	if want := (rag.Chunk{DocPath: docPath(1), Heading: "Leave > Vacation", Text: "v1 text 0"}); got[0] != want {
+		t.Errorf("got %+v, want %+v", got[0], want)
 	}
 }
