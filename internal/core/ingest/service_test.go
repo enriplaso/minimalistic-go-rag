@@ -10,7 +10,14 @@ import (
 
 type fakeLoader []Document
 
-func (f fakeLoader) Load(context.Context, string) ([]Document, error) { return f, nil }
+func (f fakeLoader) Load(_ context.Context, _ string, handle func(Document) error) error {
+	for _, doc := range f {
+		if err := handle(doc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // fakeEmbedder returns the length of each text as its vector.
 type fakeEmbedder struct {

@@ -12,10 +12,12 @@ const embedBatchSize = 32
 
 // Service indexes documents into the vector store.
 type Service struct {
+	// ports
 	loader   Loader
 	embedder Embedder
 	store    VectorStore
-	chunker  Chunker
+
+	chunker Chunker // domain logic, not a port
 }
 
 // NewService returns a Service using the given ports and chunker.
@@ -29,24 +31,24 @@ type Stats struct {
 	Skipped int // unchanged
 }
 
-// IngestFolder indexes all documents of a folder. It stops at the first error;
+// IngestFolder indexes all documents of a folder, one at a time. It stops at the first error;
 // the next run skips the documents that were already indexed.
 func (s *Service) IngestFolder(ctx context.Context, folder string) (Stats, error) {
 	var stats Stats
-	docs, err := s.loader.Load(ctx, folder)
-	if err != nil {
-		return stats, fmt.Errorf("load %s: %w", folder, err)
-	}
-	for _, doc := range docs {
+	err := s.loader.Load(ctx, folder, func(doc Document) error {
 		indexed, err := s.IngestDocument(ctx, doc)
 		if err != nil {
-			return stats, err
+			return err
 		}
 		if indexed {
 			stats.Indexed++
 		} else {
 			stats.Skipped++
 		}
+		return nil
+	})
+	if err != nil {
+		return stats, fmt.Errorf("ingest %s: %w", folder, err)
 	}
 	return stats, nil
 }

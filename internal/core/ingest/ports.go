@@ -4,7 +4,9 @@ import "context"
 
 // Loader reads the documents of a folder.
 type Loader interface {
-	Load(ctx context.Context, folder string) ([]Document, error)
+	// Load calls handle for one document at a time, so that only one is in memory.
+	// It stops at the first error, including those returned by handle.
+	Load(ctx context.Context, folder string, handle func(Document) error) error
 }
 
 // Embedder returns one vector per text, in the same order.

@@ -114,6 +114,7 @@ ragserver ingest ./data --rebuild  # full rebuild into a new collection, then sw
 
 | Mechanism | What it does | Why |
 |---|---|---|
+| **One file at a time** | Each file is read, chunked, embedded and stored before the next one is read | Memory use depends on the largest file, not on the size of the folder. If a run stops halfway, the files already stored are skipped next time. |
 | **Deterministic chunk IDs** | Each chunk's ID is derived from `hash(doc_path + "#" + chunk_index)` | Re-inserting a chunk overwrites it instead of creating a duplicate. Duplicates would crowd other relevant chunks out of the results. |
 | **Replace per document** | For a changed file, all its points (`doc_id`) are deleted, then its new chunks inserted | Handles edits, including documents that got shorter, so no stale chunks remain. |
 | **Content hash** | Each chunk stores the file's SHA-256 in its payload; unchanged files are skipped | Re-runs only embed what changed, so a run with no changes finishes in seconds. |
@@ -325,7 +326,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **2. Ingest types and ports:** `Document`, `Chunk`, and the `Loader`, `Embedder` and `VectorStore` interfaces
 - [x] **3. Chunker**, with unit tests
 - [x] **4. Ingest service**, tested with in-memory fakes
-- [ ] **5. `files` adapter:** reads `.md` and `.txt` files from a folder
+- [x] **5. `files` adapter:** reads `.md` and `.txt` files from a folder
 - [ ] **6. `llamacpp` adapter:** embeddings
 - [ ] **7. `qdrant` adapter:** stores and replaces chunks
 - [ ] **8. Working `ragserver ingest`**, run against the real services
@@ -353,3 +354,5 @@ How this project is being built, step by step, and why in this order.
 **Use cases grouped under `internal/core`.** `ingest` and `rag` stay separate packages, so neither can use the internals of the other, and each declares only the ports it needs. The shared folder makes the split between core and adapters visible in the tree.
 
 **The chunker is an interface, although it is not a port.** There is only one implementation (`MarkdownChunker`) and no external system behind it, so this is an exception to "add an interface only when needed". It makes explicit that the service only uses `Split`, and lets another strategy be added without changing the service.
+
+**Documents are processed one at a time.** The loader calls a function for each document instead of returning a list, so memory use depends on the largest file, not on the size of the folder. The downside is that an unreadable file is only found when its turn comes, after earlier files were already indexed. That is harmless, because the next run skips those. A callback was chosen over a Go iterator because it is simpler to implement and to fake in tests.
