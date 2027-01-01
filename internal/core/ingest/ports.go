@@ -19,6 +19,9 @@ type VectorStore interface {
 	// DocumentHash returns the stored hash of a document, or "" if it isn't stored.
 	DocumentHash(ctx context.Context, docPath string) (string, error)
 
+	// DocumentPaths returns the path of every stored document, in any order.
+	DocumentPaths(ctx context.Context) ([]string, error)
+
 	// Replace swaps all chunks of a document for the given ones, which may be none.
 	// If it fails, DocumentHash must not return the new hash, or the next run
 	// would skip an incomplete document.

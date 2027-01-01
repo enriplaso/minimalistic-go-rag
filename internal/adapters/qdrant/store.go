@@ -3,6 +3,8 @@ package qdrant
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/qdrant/go-client/qdrant"
@@ -20,6 +22,9 @@ const (
 	fieldHeading = "heading"
 	fieldText    = "text"
 )
+
+// scrollPageSize is how many chunks are listed per request.
+const scrollPageSize = 1000
 
 // upsertBatchSize keeps requests well below the message size limit of gRPC.
 const upsertBatchSize = 100
@@ -58,6 +63,35 @@ func (s *Store) DocumentHash(ctx context.Context, docPath string) (string, error
 		return "", nil
 	}
 	return points[0].GetPayload()[fieldDocHash].GetStringValue(), nil
+}
+
+// DocumentPaths returns the path of every stored document, in any order.
+func (s *Store) DocumentPaths(ctx context.Context) ([]string, error) {
+	// Go through all chunks, not just the first ones, to include documents
+	// that were only stored partially.
+	seen := map[string]bool{}
+	var offset *qdrant.PointId
+	for {
+		points, next, err := s.client.ScrollAndOffset(ctx, &qdrant.ScrollPoints{
+			CollectionName: s.alias,
+			Offset:         offset,
+			Limit:          qdrant.PtrOf(uint32(scrollPageSize)),
+			WithPayload:    qdrant.NewWithPayloadInclude(fieldDocPath),
+		})
+		if status.Code(err) == codes.NotFound {
+			return nil, nil // nothing was ingested yet
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range points {
+			seen[p.GetPayload()[fieldDocPath].GetStringValue()] = true
+		}
+		if next == nil {
+			return slices.Collect(maps.Keys(seen)), nil
+		}
+		offset = next
+	}
 }
 
 // Replace swaps all chunks of a document for the given ones, which may be none.

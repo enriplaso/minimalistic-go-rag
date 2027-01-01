@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,32 @@ func TestReplaceRejectsOtherDimensions(t *testing.T) {
 	}
 	if n := len(storedTexts(t, s, 1)); n != 2 {
 		t.Errorf("%d chunks left, want the old 2", n)
+	}
+}
+
+func TestDocumentPaths(t *testing.T) {
+	s := newTestStore(t)
+	paths := func() []string {
+		t.Helper()
+		got, err := s.DocumentPaths(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		return got
+	}
+	if got := paths(); len(got) != 0 {
+		t.Errorf("got %q from an empty store, want nothing", got)
+	}
+
+	replace(t, s, 1, newChunks(1, scrollPageSize+5, "v1")) // more than a page
+	replace(t, s, 2, newChunks(2, 1, "v1"))
+	// A document whose first chunk was never written.
+	if err := s.upsert(context.Background(), newChunks(3, 2, "v1")[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := paths(), []string{docPath(1), docPath(2), docPath(3)}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 	"github.com/enriplaso/minimalistic-go-rag/internal/server"
 )
 
-const usage = "usage: ragserver serve | ragserver ingest <folder>"
+const usage = "usage: ragserver serve | ragserver ingest <folder> [--prune]"
 
 // shutdownTimeout is how long running requests may take to finish when the server stops.
 const shutdownTimeout = 10 * time.Second
@@ -47,11 +48,33 @@ func run(ctx context.Context, args []string) error {
 	switch {
 	case args[0] == "serve" && len(args) == 1:
 		return runServe(ctx, cfg)
-	case args[0] == "ingest" && len(args) == 2:
-		return runIngest(ctx, cfg, args[1])
+	case args[0] == "ingest":
+		folder, opts, err := parseIngestArgs(args[1:])
+		if err != nil {
+			return err
+		}
+		return runIngest(ctx, cfg, folder, opts)
 	default:
 		return errors.New(usage)
 	}
+}
+
+// parseIngestArgs accepts the folder and the options in any order.
+func parseIngestArgs(args []string) (folder string, opts ingest.Options, err error) {
+	for _, arg := range args {
+		switch {
+		case arg == "--prune":
+			opts.Prune = true
+		case folder == "" && arg != "" && !strings.HasPrefix(arg, "-"):
+			folder = arg
+		default:
+			return "", ingest.Options{}, errors.New(usage)
+		}
+	}
+	if folder == "" {
+		return "", ingest.Options{}, errors.New(usage)
+	}
+	return folder, opts, nil
 }
 
 func runServe(ctx context.Context, cfg config) error {
@@ -90,7 +113,7 @@ func runServe(ctx context.Context, cfg config) error {
 	}
 }
 
-func runIngest(ctx context.Context, cfg config, folder string) error {
+func runIngest(ctx context.Context, cfg config, folder string, opts ingest.Options) error {
 	chunker, err := ingest.NewMarkdownChunker(cfg.ChunkSize, cfg.ChunkOverlap)
 	if err != nil {
 		return err
@@ -109,9 +132,9 @@ func runIngest(ctx context.Context, cfg config, folder string) error {
 	)
 
 	start := time.Now()
-	stats, err := svc.IngestFolder(ctx, folder)
-	log.Printf("%d documents indexed, %d unchanged, in %s",
-		stats.Indexed, stats.Skipped, time.Since(start).Round(time.Millisecond))
+	stats, err := svc.IngestFolder(ctx, folder, opts)
+	log.Printf("%d documents indexed, %d unchanged, %d deleted, in %s",
+		stats.Indexed, stats.Skipped, stats.Deleted, time.Since(start).Round(time.Millisecond))
 	if err == nil && stats == (ingest.Stats{}) {
 		log.Printf("nothing to index: no .md or .txt files found in %s", folder)
 	}

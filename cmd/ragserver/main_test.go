@@ -12,10 +12,28 @@ func TestRunRejectsInvalidArguments(t *testing.T) {
 		{"unknown"},
 		{"serve", "extra"},
 		{"ingest"},
-		{"ingest", "./data", "--prune"}, // not implemented yet, so it must not be ignored
+		{"ingest", "--prune"},
+		{"ingest", "./data", "./more"},
+		{"ingest", "./data", "--rebuild"}, // not implemented yet, so it must not be ignored
 	} {
 		if err := run(context.Background(), args); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
 			t.Errorf("%q: err = %v, want the usage", args, err)
+		}
+	}
+}
+
+func TestParseIngestArgs(t *testing.T) {
+	for _, tt := range []struct {
+		args  []string
+		prune bool
+	}{
+		{[]string{"./data"}, false},
+		{[]string{"./data", "--prune"}, true},
+		{[]string{"--prune", "./data"}, true},
+	} {
+		folder, opts, err := parseIngestArgs(tt.args)
+		if err != nil || folder != "./data" || opts.Prune != tt.prune {
+			t.Errorf("%q: got %q, %+v, %v", tt.args, folder, opts, err)
 		}
 	}
 }

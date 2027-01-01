@@ -3,7 +3,9 @@ package ingest
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -46,7 +48,15 @@ func (f fakeStore) DocumentHash(_ context.Context, docPath string) (string, erro
 	return "", nil
 }
 
+func (f fakeStore) DocumentPaths(context.Context) ([]string, error) {
+	return slices.Collect(maps.Keys(f)), nil
+}
+
 func (f fakeStore) Replace(_ context.Context, docPath string, chunks []Chunk) error {
+	if len(chunks) == 0 {
+		delete(f, docPath)
+		return nil
+	}
 	f[docPath] = chunks
 	return nil
 }
@@ -54,7 +64,7 @@ func (f fakeStore) Replace(_ context.Context, docPath string, chunks []Chunk) er
 func ingestDocs(t *testing.T, e *fakeEmbedder, s fakeStore, docs ...Document) (Stats, error) {
 	t.Helper()
 	svc := NewService(fakeLoader(docs), e, s, mustChunker(t, 100, 10))
-	return svc.IngestFolder(context.Background(), "data")
+	return svc.IngestFolder(context.Background(), "data", Options{})
 }
 
 func TestIngestStoresNewDocument(t *testing.T) {
@@ -123,6 +133,40 @@ func TestIngestKeepsOldVersionWhenEmbeddingFails(t *testing.T) {
 	}
 	if store["hr.md"][0].Text != "old" {
 		t.Error("the old version was replaced")
+	}
+}
+
+func TestPrune(t *testing.T) {
+	doc := Document{"hr.md", "30 days"}
+	modelDown := &fakeEmbedder{err: errors.New("model down")}
+	tests := []struct {
+		name        string
+		docs        []Document
+		embedder    *fakeEmbedder
+		prune       bool
+		wantErr     bool
+		wantDeleted bool
+	}{
+		{"deletes missing documents", []Document{doc}, &fakeEmbedder{}, true, false, true},
+		{"off by default", []Document{doc}, &fakeEmbedder{}, false, false, false},
+		{"empty folder", nil, &fakeEmbedder{}, true, true, false},
+		{"incomplete run", []Document{doc}, modelDown, true, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := fakeStore{"gone.md": {{DocHash: "old"}}}
+			svc := NewService(fakeLoader(tt.docs), tt.embedder, store, mustChunker(t, 100, 10))
+			stats, err := svc.IngestFolder(context.Background(), "data", Options{Prune: tt.prune})
+			if (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, want an error: %v", err, tt.wantErr)
+			}
+			if _, stored := store["gone.md"]; stored == tt.wantDeleted || (stats.Deleted == 1) != tt.wantDeleted {
+				t.Errorf("still stored: %v, stats = %+v, want deleted: %v", stored, stats, tt.wantDeleted)
+			}
+			if _, stored := store["hr.md"]; !tt.wantErr && !stored {
+				t.Error("hr.md is missing")
+			}
+		})
 	}
 }
 

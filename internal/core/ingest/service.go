@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 )
@@ -26,17 +27,25 @@ func NewService(loader Loader, embedder Embedder, store VectorStore, chunker Chu
 	return &Service{loader: loader, embedder: embedder, store: store, chunker: chunker}
 }
 
+// Options are the settings of a run.
+type Options struct {
+	Prune bool // delete stored documents that are no longer in the folder
+}
+
 // Stats counts the documents of a run.
 type Stats struct {
 	Indexed int // new or changed
 	Skipped int // unchanged
+	Deleted int // no longer in the folder
 }
 
 // IngestFolder indexes all documents of a folder, one at a time. It stops at the first error;
 // the next run skips the documents that were already indexed.
-func (s *Service) IngestFolder(ctx context.Context, folder string) (Stats, error) {
+func (s *Service) IngestFolder(ctx context.Context, folder string, opts Options) (Stats, error) {
 	var stats Stats
+	present := map[string]bool{}
 	err := s.loader.Load(ctx, folder, func(doc Document) error {
+		present[doc.Path] = true
 		indexed, err := s.IngestDocument(ctx, doc)
 		if err != nil {
 			return err
@@ -52,7 +61,38 @@ func (s *Service) IngestFolder(ctx context.Context, folder string) (Stats, error
 	if err != nil {
 		return stats, fmt.Errorf("ingest %s: %w", folder, err)
 	}
+	if opts.Prune {
+		// Only now is it certain that every file of the folder was seen.
+		stats.Deleted, err = s.prune(ctx, present)
+		if err != nil {
+			return stats, fmt.Errorf("prune: %w", err)
+		}
+	}
 	return stats, nil
+}
+
+// prune deletes the stored documents that are not present, and returns how many.
+func (s *Service) prune(ctx context.Context, present map[string]bool) (int, error) {
+	if len(present) == 0 {
+		// More likely a wrong or unmounted folder than the wish to delete everything.
+		return 0, errors.New("the folder has no documents, so nothing was deleted")
+	}
+	stored, err := s.store.DocumentPaths(ctx)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, path := range stored {
+		if present[path] {
+			continue
+		}
+		if err := s.store.Replace(ctx, path, nil); err != nil {
+			return deleted, fmt.Errorf("delete %s: %w", path, err)
+		}
+		log.Printf("deleted %s", path)
+		deleted++
+	}
+	return deleted, nil
 }
 
 // IngestDocument indexes one document, replacing its previous version.

@@ -116,7 +116,9 @@ ragserver ingest ./data --prune    # also remove chunks of files that were delet
 ragserver ingest ./data --rebuild  # full rebuild into a new collection, then switch over
 ```
 
-> `--prune`, `--rebuild` and the lock are planned, but not implemented yet. See the [development log](#development-log).
+With Docker Compose, give the whole command to add an option: `docker compose run --rm ingest ingest /data --prune`.
+
+> `--rebuild` and the lock are planned, but not implemented yet. See the [development log](#development-log).
 
 ### How it works
 
@@ -126,7 +128,7 @@ ragserver ingest ./data --rebuild  # full rebuild into a new collection, then sw
 | **Deterministic chunk IDs** | Each chunk's ID is derived from `hash(doc_path + "#" + chunk_index)` | Re-inserting a chunk overwrites it instead of creating a duplicate. Duplicates would crowd other relevant chunks out of the results. |
 | **Replace per document** | For a changed file, the new chunks overwrite the old ones, and any left over from a longer version are deleted. The first chunk is written last | Handles edits, including documents that got shorter, so no stale chunks remain. If a run fails halfway, the document still has its old hash and is processed again. |
 | **Content hash** | Each chunk stores the file's SHA-256 in its payload; unchanged files are skipped | Re-runs only embed what changed, so a run with no changes finishes in seconds. |
-| **`--prune`** | Deletes chunks whose source file no longer exists | Removed documents stop influencing answers. It's opt-in so pointing ingest at a partial folder by mistake doesn't wipe the index. |
+| **`--prune`** | After all files were processed without errors, deletes the chunks of documents that are no longer in the folder. Refuses to run if the folder has no documents | Removed documents stop influencing answers. It's opt-in so pointing ingest at a partial folder by mistake doesn't wipe the index. |
 | **`--rebuild` with an alias** | Builds into a new collection (e.g. `company_docs_20261230`), then atomically points the `company_docs` alias to it and deletes the old one | Users never see an empty or half-built index. Use it after changing the embedding model or chunk settings. |
 
 `ragserver serve` always queries the alias (`COLLECTION`), never a concrete collection, so switches are invisible to users.
@@ -358,7 +360,9 @@ How this project is being built, step by step, and why in this order.
 - [x] **7. `qdrant` adapter:** stores and replaces chunks
 - [x] **8. Working `ragserver ingest`**, run against the real services
 - [x] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
-- [ ] **10. Ingest extras:** `--prune`, `--rebuild` and the lock
+- [x] **10. `--prune`:** deletes documents whose file is gone
+- [ ] **11. `--rebuild`:** builds a new collection and switches the alias
+- [ ] **12. Lock:** only one ingest at a time
 
 ### Decisions
 
@@ -393,3 +397,5 @@ How this project is being built, step by step, and why in this order.
 **The main rules are repeated after the question.** Four wordings of the prompt were compared on 12 questions. Only the one that repeats "answer only from the documents" next to the question kept the default model from using its own knowledge (e.g. for "What is the capital of France?"). It still mixes up languages at times and misses some answers, which a larger model should improve.
 
 **The client sees no error details.** They are written to the log, since they can contain internal addresses.
+
+**`--prune` refuses an empty folder.** That is more likely a wrong path or a missing volume than the wish to delete everything. It also runs last, and only if every file was processed, because otherwise files that were not reached yet would look deleted.
