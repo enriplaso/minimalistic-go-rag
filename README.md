@@ -98,7 +98,7 @@ Why:
 - **Different lifecycles, different deployment.** `serve` is a long-running service; `ingest` is a job (`docker compose run`, a Kubernetes Job or CronJob, or a CI step when documents change).
 - **No admin endpoint needed to start.** Changing what the bot knows doesn't require a public upload endpoint and the extra authentication it would need.
 
-**Later:** an admin `POST /api/documents` endpoint for single uploads can be added to `serve` without restructuring, since it reuses the same `internal/ingest` package. Bulk re-indexing stays a job.
+**Later:** an admin `POST /api/documents` endpoint for single uploads can be added to `serve` without restructuring, since it reuses the same `internal/core/ingest` package. Bulk re-indexing stays a job.
 
 ## Re-running ingest
 
@@ -194,8 +194,9 @@ Any GGUF model works. Change the `-hf` argument of the `llm` or `embed` service 
 │   └── ragserver/
 │       └── main.go       # entry point: subcommands + wiring (composition root)
 ├── internal/
-│   ├── rag/              # core: chat use case, ports, prompt building
-│   ├── ingest/           # core: ingest use case, its ports, Markdown-aware chunker
+│   ├── core/             # business logic, no infrastructure imports
+│   │   ├── rag/          # chat use case, its ports, prompt building
+│   │   └── ingest/       # ingest use case, its ports, Markdown-aware chunker
 │   ├── adapters/
 │   │   ├── llamacpp/     # Embedder + ChatModel (OpenAI-compatible API)
 │   │   ├── qdrant/       # VectorStore
@@ -233,7 +234,7 @@ flowchart LR
 Defined in the core packages, where they're used:
 
 ```go
-// internal/rag/ports.go
+// internal/core/rag/ports.go
 type Embedder interface {
     Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
@@ -348,3 +349,5 @@ How this project is being built, step by step, and why in this order.
 **The heading path is stored separately from the text.** Both are embedded together, but `CHUNK_SIZE` only limits the text, so long headings do not shrink the chunks.
 
 **Embed first, then replace.** All chunks of a document are embedded before the store is touched. If the model fails, the old version stays searchable and the next run tries again.
+
+**Use cases grouped under `internal/core`.** `ingest` and `rag` stay separate packages, so neither can use the internals of the other, and each declares only the ports it needs. The shared folder makes the split between core and adapters visible in the tree.
