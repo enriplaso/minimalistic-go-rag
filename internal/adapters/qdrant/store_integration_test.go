@@ -1,0 +1,168 @@
+//go:build integration
+
+package qdrant
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qdrant/go-client/qdrant"
+
+	"github.com/enriplaso/minimalistic-go-rag/internal/core/ingest"
+)
+
+// The tests need a running Qdrant, see docker-compose.dev.yml:
+//
+//	QDRANT_ADDR=localhost:6334 go test -tags=integration ./internal/adapters/qdrant
+
+// newTestStore returns a Store with its own alias, whose collections are deleted afterwards.
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	addr := os.Getenv("QDRANT_ADDR")
+	if addr == "" {
+		t.Skip("QDRANT_ADDR is not set")
+	}
+	client, err := NewClient(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := fmt.Sprintf("test_%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		defer client.Close()
+		names, err := client.ListCollections(context.Background())
+		if err != nil {
+			t.Error(err)
+		}
+		for _, name := range names {
+			if strings.HasPrefix(name, alias+"_") {
+				if err := client.DeleteCollection(context.Background(), name); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	return New(client, alias)
+}
+
+// newChunks returns n chunks of a document. The numbers identify the document in the IDs.
+func newChunks(doc, n int, hash string) []ingest.Chunk {
+	chunks := make([]ingest.Chunk, n)
+	for i := range chunks {
+		chunks[i] = ingest.Chunk{
+			ID:      fmt.Sprintf("00000000-0000-8000-8000-%04d%08d", doc, i),
+			DocPath: docPath(doc),
+			DocHash: hash,
+			Index:   i,
+			Heading: "Leave > Vacation",
+			Text:    fmt.Sprintf("%s text %d", hash, i),
+			Vector:  []float32{1, float32(i), 0},
+		}
+	}
+	return chunks
+}
+
+func docPath(doc int) string { return fmt.Sprintf("hr/größe %d.md", doc) }
+
+// storedTexts returns the texts of a document by chunk index.
+func storedTexts(t *testing.T, s *Store, doc int) map[int]string {
+	t.Helper()
+	points, err := s.client.Scroll(context.Background(), &qdrant.ScrollPoints{
+		CollectionName: s.alias,
+		Filter:         &qdrant.Filter{Must: []*qdrant.Condition{qdrant.NewMatch(fieldDocPath, docPath(doc))}},
+		Limit:          qdrant.PtrOf(uint32(1000)),
+		WithPayload:    qdrant.NewWithPayload(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := map[int]string{}
+	for _, p := range points {
+		texts[int(p.Payload[fieldIndex].GetIntegerValue())] = p.Payload[fieldText].GetStringValue()
+	}
+	return texts
+}
+
+func wantHash(t *testing.T, s *Store, doc int, want string) {
+	t.Helper()
+	got, err := s.DocumentHash(context.Background(), docPath(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("hash of document %d = %q, want %q", doc, got, want)
+	}
+}
+
+func replace(t *testing.T, s *Store, doc int, chunks []ingest.Chunk) {
+	t.Helper()
+	if err := s.Replace(context.Background(), docPath(doc), chunks); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmptyStore(t *testing.T) {
+	s := newTestStore(t)
+	wantHash(t, s, 1, "")
+	replace(t, s, 1, nil)
+	wantHash(t, s, 1, "")
+}
+
+func TestReplace(t *testing.T) {
+	s := newTestStore(t)
+	replace(t, s, 1, newChunks(1, 2*upsertBatchSize+5, "old"))
+	replace(t, s, 2, newChunks(2, 3, "other"))
+	wantHash(t, s, 1, "old")
+	if n := len(storedTexts(t, s, 1)); n != 2*upsertBatchSize+5 {
+		t.Errorf("stored %d chunks, want %d", n, 2*upsertBatchSize+5)
+	}
+
+	// A shorter version must leave nothing of the old one behind.
+	replace(t, s, 1, newChunks(1, 2, "new"))
+	wantHash(t, s, 1, "new")
+	if got, want := storedTexts(t, s, 1), map[int]string{0: "new text 0", 1: "new text 1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	replace(t, s, 1, nil)
+	wantHash(t, s, 1, "")
+	if got := storedTexts(t, s, 1); len(got) != 0 {
+		t.Errorf("got %v, want nothing", got)
+	}
+
+	wantHash(t, s, 2, "other")
+	if n := len(storedTexts(t, s, 2)); n != 3 {
+		t.Errorf("the other document has %d chunks, want 3", n)
+	}
+}
+
+func TestFailedReplaceKeepsOldHash(t *testing.T) {
+	s := newTestStore(t)
+	replace(t, s, 1, newChunks(1, 2, "old"))
+
+	chunks := newChunks(1, 3, "new")
+	chunks[2].Vector = []float32{1} // rejected by Qdrant
+	if err := s.Replace(context.Background(), docPath(1), chunks); err == nil {
+		t.Fatal("expected an error")
+	}
+	wantHash(t, s, 1, "old")
+}
+
+func TestReplaceRejectsOtherDimensions(t *testing.T) {
+	s := newTestStore(t)
+	replace(t, s, 1, newChunks(1, 2, "old"))
+
+	chunks := newChunks(1, 1, "new")
+	chunks[0].Vector = []float32{1, 2}
+	err := s.Replace(context.Background(), docPath(1), chunks)
+	if err == nil || !strings.Contains(err.Error(), "must be rebuilt") {
+		t.Errorf("err = %v, want it to ask for a rebuild", err)
+	}
+	if n := len(storedTexts(t, s, 1)); n != 2 {
+		t.Errorf("%d chunks left, want the old 2", n)
+	}
+}

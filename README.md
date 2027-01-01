@@ -39,7 +39,7 @@ Everything runs from one Go binary, `ragserver`, with two subcommands:
 
 - Docker and Docker Compose
 - ~6 GB RAM for the default models
-- Go 1.23+ (only for local development)
+- Go 1.26+ (only for local development)
 
 ## Quick start
 
@@ -116,7 +116,7 @@ ragserver ingest ./data --rebuild  # full rebuild into a new collection, then sw
 |---|---|---|
 | **One file at a time** | Each file is read, chunked, embedded and stored before the next one is read | Memory use depends on the largest file, not on the size of the folder. If a run stops halfway, the files already stored are skipped next time. |
 | **Deterministic chunk IDs** | Each chunk's ID is derived from `hash(doc_path + "#" + chunk_index)` | Re-inserting a chunk overwrites it instead of creating a duplicate. Duplicates would crowd other relevant chunks out of the results. |
-| **Replace per document** | For a changed file, all its points (`doc_id`) are deleted, then its new chunks inserted | Handles edits, including documents that got shorter, so no stale chunks remain. |
+| **Replace per document** | For a changed file, the new chunks overwrite the old ones, and any left over from a longer version are deleted. The first chunk is written last | Handles edits, including documents that got shorter, so no stale chunks remain. If a run fails halfway, the document still has its old hash and is processed again. |
 | **Content hash** | Each chunk stores the file's SHA-256 in its payload; unchanged files are skipped | Re-runs only embed what changed, so a run with no changes finishes in seconds. |
 | **`--prune`** | Deletes chunks whose source file no longer exists | Removed documents stop influencing answers. It's opt-in so pointing ingest at a partial folder by mistake doesn't wipe the index. |
 | **`--rebuild` with an alias** | Builds into a new collection (e.g. `company_docs_20261230`), then atomically points the `company_docs` alias to it and deletes the old one | Users never see an empty or half-built index. Use it after changing the embedding model or chunk settings. |
@@ -328,7 +328,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **4. Ingest service**, tested with in-memory fakes
 - [x] **5. `files` adapter:** reads `.md` and `.txt` files from a folder
 - [x] **6. `llamacpp` adapter:** embeddings
-- [ ] **7. `qdrant` adapter:** stores and replaces chunks
+- [x] **7. `qdrant` adapter:** stores and replaces chunks
 - [ ] **8. Working `ragserver ingest`**, run against the real services
 - [ ] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
 - [ ] **10. Ingest extras:** `--prune`, `--rebuild` and the lock
@@ -356,3 +356,7 @@ How this project is being built, step by step, and why in this order.
 **The chunker is an interface, although it is not a port.** There is only one implementation (`MarkdownChunker`) and no external system behind it, so this is an exception to "add an interface only when needed". It makes explicit that the service only uses `Split`, and lets another strategy be added without changing the service.
 
 **Documents are processed one at a time.** The loader calls a function for each document instead of returning a list, so memory use depends on the largest file, not on the size of the folder. The downside is that an unreadable file is only found when its turn comes, after earlier files were already indexed. That is harmless, because the next run skips those. A callback was chosen over a Go iterator because it is simpler to implement and to fake in tests.
+
+**Overwrite instead of delete and insert.** The first plan was to delete all chunks of a changed document and then insert the new ones. If the insert failed, the document would be missing from the answers until the next run. Overwriting avoids that gap. Writing the first chunk last, and reading the document hash only from that chunk, marks the document as complete.
+
+**Official Qdrant client.** It is the first external dependency, and it raised the minimum version from Go 1.23 to 1.26.
