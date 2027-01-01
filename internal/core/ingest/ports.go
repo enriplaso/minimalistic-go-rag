@@ -27,3 +27,12 @@ type VectorStore interface {
 	// would skip an incomplete document.
 	Replace(ctx context.Context, docPath string, chunks []Chunk) error
 }
+
+// RebuildableStore is a VectorStore whose whole content can be replaced at once.
+type RebuildableStore interface {
+	VectorStore
+
+	// Rebuild calls fill with an empty store. If fill succeeds, the new content replaces
+	// the old one in a single step. Otherwise it is discarded and the old content stays.
+	Rebuild(ctx context.Context, fill func(VectorStore) error) error
+}

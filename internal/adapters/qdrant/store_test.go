@@ -6,6 +6,6 @@ import (
 )
 
 var (
-	_ ingest.VectorStore = (*Store)(nil)
-	_ rag.VectorStore    = (*Store)(nil)
+	_ ingest.RebuildableStore = (*Store)(nil)
+	_ rag.VectorStore         = (*Store)(nil)
 )

@@ -118,7 +118,7 @@ ragserver ingest ./data --rebuild  # full rebuild into a new collection, then sw
 
 With Docker Compose, give the whole command to add an option: `docker compose run --rm ingest ingest /data --prune`.
 
-> `--rebuild` and the lock are planned, but not implemented yet. See the [development log](#development-log).
+> The lock is planned, but not implemented yet. See the [development log](#development-log).
 
 ### How it works
 
@@ -129,7 +129,7 @@ With Docker Compose, give the whole command to add an option: `docker compose ru
 | **Replace per document** | For a changed file, the new chunks overwrite the old ones, and any left over from a longer version are deleted. The first chunk is written last | Handles edits, including documents that got shorter, so no stale chunks remain. If a run fails halfway, the document still has its old hash and is processed again. |
 | **Content hash** | Each chunk stores the file's SHA-256 in its payload; unchanged files are skipped | Re-runs only embed what changed, so a run with no changes finishes in seconds. |
 | **`--prune`** | After all files were processed without errors, deletes the chunks of documents that are no longer in the folder. Refuses to run if the folder has no documents | Removed documents stop influencing answers. It's opt-in so pointing ingest at a partial folder by mistake doesn't wipe the index. |
-| **`--rebuild` with an alias** | Builds into a new collection (e.g. `company_docs_20261230`), then atomically points the `company_docs` alias to it and deletes the old one | Users never see an empty or half-built index. Use it after changing the embedding model or chunk settings. |
+| **`--rebuild` with an alias** | Builds into a new collection (e.g. `company_docs_20261230_020000_123`), then atomically points the `company_docs` alias to it and deletes the old one. If it fails or is stopped, the new collection is discarded and the old one stays | Users never see an empty or half-built index. Use it after changing the embedding model or chunk settings. |
 
 `ragserver serve` always queries the alias (`COLLECTION`), never a concrete collection, so switches are invisible to users.
 
@@ -206,7 +206,7 @@ If you raise `TOP_K` or `CHUNK_SIZE`, also raise `--ctx-size` of the `llm` servi
 | Chat       | Qwen2.5-1.5B-Instruct (Q4_K_M, GGUF) | ~1 GB   |
 | Embeddings | bge-m3 (GGUF)                        | ~0.6 GB |
 
-Any GGUF model works. Change the `-hf` argument of the `llm` or `embed` service in `docker-compose.yml`. If you change the embedding model, run `ragserver ingest ./data --rebuild`, since vectors from different models aren't compatible.
+Any GGUF model works. Change the `-hf` argument of the `llm` or `embed` service in `docker-compose.yml`. If you change the embedding model, run `ragserver ingest ./data --rebuild`, since vectors from different models aren't compatible. Until the rebuild is finished, chat answers are unreliable or fail, because questions are already embedded with the new model while the stored vectors are still from the old one. Plan this for a quiet time.
 
 ## Project structure
 
@@ -361,7 +361,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **8. Working `ragserver ingest`**, run against the real services
 - [x] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
 - [x] **10. `--prune`:** deletes documents whose file is gone
-- [ ] **11. `--rebuild`:** builds a new collection and switches the alias
+- [x] **11. `--rebuild`:** builds a new collection and switches the alias
 - [ ] **12. Lock:** only one ingest at a time
 
 ### Decisions
@@ -399,3 +399,5 @@ How this project is being built, step by step, and why in this order.
 **The client sees no error details.** They are written to the log, since they can contain internal addresses.
 
 **`--prune` refuses an empty folder.** That is more likely a wrong path or a missing volume than the wish to delete everything. It also runs last, and only if every file was processed, because otherwise files that were not reached yet would look deleted.
+
+**A rebuild is all or nothing.** The new collection is filled under a temporary alias (`company_docs_rebuild`) and only replaces the old one when every document is indexed. If it is stopped, it has to start again, and it needs disk space for both collections. In return, users never see a mix of old and new vectors. The temporary alias also lets the next rebuild find and remove what a crashed one left behind.

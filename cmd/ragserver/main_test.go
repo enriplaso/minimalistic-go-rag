@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/enriplaso/minimalistic-go-rag/internal/core/ingest"
 )
 
 func TestRunRejectsInvalidArguments(t *testing.T) {
@@ -14,7 +16,7 @@ func TestRunRejectsInvalidArguments(t *testing.T) {
 		{"ingest"},
 		{"ingest", "--prune"},
 		{"ingest", "./data", "./more"},
-		{"ingest", "./data", "--rebuild"}, // not implemented yet, so it must not be ignored
+		{"ingest", "./data", "--unknown"},
 	} {
 		if err := run(context.Background(), args); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
 			t.Errorf("%q: err = %v, want the usage", args, err)
@@ -24,15 +26,15 @@ func TestRunRejectsInvalidArguments(t *testing.T) {
 
 func TestParseIngestArgs(t *testing.T) {
 	for _, tt := range []struct {
-		args  []string
-		prune bool
+		args []string
+		want ingest.Options
 	}{
-		{[]string{"./data"}, false},
-		{[]string{"./data", "--prune"}, true},
-		{[]string{"--prune", "./data"}, true},
+		{[]string{"./data"}, ingest.Options{}},
+		{[]string{"./data", "--prune"}, ingest.Options{Prune: true}},
+		{[]string{"--rebuild", "./data"}, ingest.Options{Rebuild: true}},
 	} {
 		folder, opts, err := parseIngestArgs(tt.args)
-		if err != nil || folder != "./data" || opts.Prune != tt.prune {
+		if err != nil || folder != "./data" || opts != tt.want {
 			t.Errorf("%q: got %q, %+v, %v", tt.args, folder, opts, err)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/qdrant/go-client/qdrant"
@@ -31,14 +32,15 @@ const upsertBatchSize = 100
 
 // Store keeps chunks in a Qdrant collection.
 type Store struct {
-	client *qdrant.Client
-	alias  string
+	client   *qdrant.Client
+	alias    string
+	baseName string // start of the name of new collections
 }
 
 // New returns a Store that accesses its collection through the given alias.
 // The collection is created when the first chunks are stored.
 func New(client *qdrant.Client, alias string) *Store {
-	return &Store{client: client, alias: alias}
+	return &Store{client: client, alias: alias, baseName: alias}
 }
 
 // DocumentHash returns the stored hash of a document, or "" if it isn't stored.
@@ -134,7 +136,7 @@ func (s *Store) ensureCollection(ctx context.Context, dimensions int) error {
 		size := info.GetConfig().GetParams().GetVectorsConfig().GetParams().GetSize()
 		if size != uint64(dimensions) {
 			return fmt.Errorf("collection %s has vectors of %d dimensions, but the embedding model returns %d: "+
-				"the collection must be rebuilt after changing the model", s.alias, size, dimensions)
+				"run ingest with --rebuild after changing the model", s.alias, size, dimensions)
 		}
 		return nil
 	}
@@ -143,7 +145,7 @@ func (s *Store) ensureCollection(ctx context.Context, dimensions int) error {
 	}
 
 	// The alias always points to a dated collection, so that a rebuild can switch it.
-	name := s.alias + "_" + time.Now().UTC().Format("20060102_150405")
+	name := s.baseName + "_" + strings.ReplaceAll(time.Now().UTC().Format("20060102_150405.000"), ".", "_")
 	err = s.client.CreateCollection(ctx, &qdrant.CreateCollection{
 		CollectionName: name,
 		VectorsConfig: qdrant.NewVectorsConfig(&qdrant.VectorParams{

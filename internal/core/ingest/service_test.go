@@ -61,6 +61,16 @@ func (f fakeStore) Replace(_ context.Context, docPath string, chunks []Chunk) er
 	return nil
 }
 
+func (f fakeStore) Rebuild(_ context.Context, fill func(VectorStore) error) error {
+	target := fakeStore{}
+	if err := fill(target); err != nil {
+		return err
+	}
+	clear(f)
+	maps.Copy(f, target)
+	return nil
+}
+
 func ingestDocs(t *testing.T, e *fakeEmbedder, s fakeStore, docs ...Document) (Stats, error) {
 	t.Helper()
 	svc := NewService(fakeLoader(docs), e, s, mustChunker(t, 100, 10))
@@ -167,6 +177,32 @@ func TestPrune(t *testing.T) {
 				t.Error("hr.md is missing")
 			}
 		})
+	}
+}
+
+func TestRebuild(t *testing.T) {
+	doc := Document{"hr.md", "30 days"}
+	run := func(embedder *fakeEmbedder, docs ...Document) (Stats, fakeStore, error) {
+		store := fakeStore{}
+		if _, err := ingestDocs(t, &fakeEmbedder{}, store, doc, Document{"gone.md", "old"}); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(fakeLoader(docs), embedder, store, mustChunker(t, 100, 10))
+		stats, err := svc.IngestFolder(context.Background(), "data", Options{Rebuild: true})
+		return stats, store, err
+	}
+
+	// Everything is indexed again, even if unchanged, and only the folder remains.
+	stats, store, err := run(&fakeEmbedder{}, doc)
+	if err != nil || stats != (Stats{Indexed: 1}) || len(store) != 1 || store["hr.md"] == nil {
+		t.Errorf("stats = %+v, store = %v, err = %v", stats, store, err)
+	}
+
+	if _, store, err := run(&fakeEmbedder{err: errors.New("model down")}, doc); err == nil || len(store) != 2 {
+		t.Errorf("failed rebuild: err = %v, store = %v, want the old content", err, store)
+	}
+	if _, store, err := run(&fakeEmbedder{}); !errors.Is(err, errNoDocuments) || len(store) != 2 {
+		t.Errorf("empty folder: err = %v, store = %v, want the old content", err, store)
 	}
 }
 

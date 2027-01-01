@@ -21,7 +21,7 @@ import (
 	"github.com/enriplaso/minimalistic-go-rag/internal/server"
 )
 
-const usage = "usage: ragserver serve | ragserver ingest <folder> [--prune]"
+const usage = "usage: ragserver serve | ragserver ingest <folder> [--prune] [--rebuild]"
 
 // shutdownTimeout is how long running requests may take to finish when the server stops.
 const shutdownTimeout = 10 * time.Second
@@ -65,6 +65,8 @@ func parseIngestArgs(args []string) (folder string, opts ingest.Options, err err
 		switch {
 		case arg == "--prune":
 			opts.Prune = true
+		case arg == "--rebuild":
+			opts.Rebuild = true
 		case folder == "" && arg != "" && !strings.HasPrefix(arg, "-"):
 			folder = arg
 		default:

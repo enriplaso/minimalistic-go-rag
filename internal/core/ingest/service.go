@@ -12,24 +12,29 @@ import (
 // embedBatchSize limits how many chunks are sent to the embedding model at once.
 const embedBatchSize = 32
 
+// errNoDocuments protects the stored documents from an empty folder, which is more likely
+// a wrong path or a missing volume than the wish to delete everything.
+var errNoDocuments = errors.New("the folder has no documents, so nothing was deleted")
+
 // Service indexes documents into the vector store.
 type Service struct {
 	// ports
 	loader   Loader
 	embedder Embedder
-	store    VectorStore
+	store    RebuildableStore
 
 	chunker Chunker // domain logic, not a port
 }
 
 // NewService returns a Service using the given ports and chunker.
-func NewService(loader Loader, embedder Embedder, store VectorStore, chunker Chunker) *Service {
+func NewService(loader Loader, embedder Embedder, store RebuildableStore, chunker Chunker) *Service {
 	return &Service{loader: loader, embedder: embedder, store: store, chunker: chunker}
 }
 
 // Options are the settings of a run.
 type Options struct {
-	Prune bool // delete stored documents that are no longer in the folder
+	Prune   bool // delete stored documents that are no longer in the folder
+	Rebuild bool // index everything again into a new store, which then replaces the old one
 }
 
 // Stats counts the documents of a run.
@@ -40,13 +45,34 @@ type Stats struct {
 }
 
 // IngestFolder indexes all documents of a folder, one at a time. It stops at the first error;
-// the next run skips the documents that were already indexed.
+// the next run skips the documents that were already indexed, except for a rebuild, which
+// starts again. Prune has no effect on a rebuild, as that only contains the folder anyway.
 func (s *Service) IngestFolder(ctx context.Context, folder string, opts Options) (Stats, error) {
+	if !opts.Rebuild {
+		return s.ingestFolder(ctx, s.store, folder, opts.Prune)
+	}
+
+	var stats Stats
+	err := s.store.Rebuild(ctx, func(target VectorStore) error {
+		var err error
+		stats, err = s.ingestFolder(ctx, target, folder, false)
+		if err == nil && stats == (Stats{}) {
+			return errNoDocuments
+		}
+		return err
+	})
+	if err != nil {
+		return stats, fmt.Errorf("rebuild: %w", err)
+	}
+	return stats, nil
+}
+
+func (s *Service) ingestFolder(ctx context.Context, store VectorStore, folder string, prune bool) (Stats, error) {
 	var stats Stats
 	present := map[string]bool{}
 	err := s.loader.Load(ctx, folder, func(doc Document) error {
 		present[doc.Path] = true
-		indexed, err := s.IngestDocument(ctx, doc)
+		indexed, err := s.ingestDocument(ctx, store, doc)
 		if err != nil {
 			return err
 		}
@@ -61,9 +87,9 @@ func (s *Service) IngestFolder(ctx context.Context, folder string, opts Options)
 	if err != nil {
 		return stats, fmt.Errorf("ingest %s: %w", folder, err)
 	}
-	if opts.Prune {
+	if prune {
 		// Only now is it certain that every file of the folder was seen.
-		stats.Deleted, err = s.prune(ctx, present)
+		stats.Deleted, err = pruneStore(ctx, store, present)
 		if err != nil {
 			return stats, fmt.Errorf("prune: %w", err)
 		}
@@ -71,13 +97,12 @@ func (s *Service) IngestFolder(ctx context.Context, folder string, opts Options)
 	return stats, nil
 }
 
-// prune deletes the stored documents that are not present, and returns how many.
-func (s *Service) prune(ctx context.Context, present map[string]bool) (int, error) {
+// pruneStore deletes the stored documents that are not present, and returns how many.
+func pruneStore(ctx context.Context, store VectorStore, present map[string]bool) (int, error) {
 	if len(present) == 0 {
-		// More likely a wrong or unmounted folder than the wish to delete everything.
-		return 0, errors.New("the folder has no documents, so nothing was deleted")
+		return 0, errNoDocuments
 	}
-	stored, err := s.store.DocumentPaths(ctx)
+	stored, err := store.DocumentPaths(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -86,7 +111,7 @@ func (s *Service) prune(ctx context.Context, present map[string]bool) (int, erro
 		if present[path] {
 			continue
 		}
-		if err := s.store.Replace(ctx, path, nil); err != nil {
+		if err := store.Replace(ctx, path, nil); err != nil {
 			return deleted, fmt.Errorf("delete %s: %w", path, err)
 		}
 		log.Printf("deleted %s", path)
@@ -98,10 +123,14 @@ func (s *Service) prune(ctx context.Context, present map[string]bool) (int, erro
 // IngestDocument indexes one document, replacing its previous version.
 // It reports false if the document is unchanged and was skipped.
 func (s *Service) IngestDocument(ctx context.Context, doc Document) (bool, error) {
+	return s.ingestDocument(ctx, s.store, doc)
+}
+
+func (s *Service) ingestDocument(ctx context.Context, store VectorStore, doc Document) (bool, error) {
 	sum := sha256.Sum256([]byte(doc.Content))
 	hash := hex.EncodeToString(sum[:])
 
-	stored, err := s.store.DocumentHash(ctx, doc.Path)
+	stored, err := store.DocumentHash(ctx, doc.Path)
 	if err != nil {
 		return false, fmt.Errorf("look up %s: %w", doc.Path, err)
 	}
@@ -125,7 +154,7 @@ func (s *Service) IngestDocument(ctx context.Context, doc Document) (bool, error
 	if err := s.embed(ctx, chunks); err != nil {
 		return false, fmt.Errorf("embed %s: %w", doc.Path, err)
 	}
-	if err := s.store.Replace(ctx, doc.Path, chunks); err != nil {
+	if err := store.Replace(ctx, doc.Path, chunks); err != nil {
 		return false, fmt.Errorf("store %s: %w", doc.Path, err)
 	}
 	return true, nil

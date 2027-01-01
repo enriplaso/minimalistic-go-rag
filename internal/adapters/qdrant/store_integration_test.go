@@ -4,6 +4,7 @@ package qdrant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -161,7 +162,7 @@ func TestReplaceRejectsOtherDimensions(t *testing.T) {
 	chunks := newChunks(1, 1, "new")
 	chunks[0].Vector = []float32{1, 2}
 	err := s.Replace(context.Background(), docPath(1), chunks)
-	if err == nil || !strings.Contains(err.Error(), "must be rebuilt") {
+	if err == nil || !strings.Contains(err.Error(), "--rebuild") {
 		t.Errorf("err = %v, want it to ask for a rebuild", err)
 	}
 	if n := len(storedTexts(t, s, 1)); n != 2 {
@@ -192,6 +193,77 @@ func TestDocumentPaths(t *testing.T) {
 	}
 	if got, want := paths(), []string{docPath(1), docPath(2), docPath(3)}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRebuild(t *testing.T) {
+	s := newTestStore(t)
+	// onlyCollection fails if there are leftovers of a rebuild.
+	onlyCollection := func() string {
+		t.Helper()
+		names, err := s.client.ListCollections(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = slices.DeleteFunc(names, func(n string) bool { return !strings.HasPrefix(n, s.alias+"_") })
+		if len(names) != 1 {
+			t.Fatalf("collections = %q, want exactly one", names)
+		}
+		return names[0]
+	}
+	ctx := context.Background()
+
+	// The first ingest can be a rebuild.
+	if err := s.Rebuild(ctx, func(target ingest.VectorStore) error {
+		return target.Replace(ctx, docPath(1), newChunks(1, 2, "old"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantHash(t, s, 1, "old")
+	first := onlyCollection()
+
+	// Another number of dimensions stands for another embedding model.
+	chunks := newChunks(2, 1, "new")
+	chunks[0].Vector = []float32{1, 2}
+
+	// A cancelled rebuild changes nothing and leaves nothing behind.
+	cancelled, cancel := context.WithCancel(ctx)
+	err := s.Rebuild(cancelled, func(target ingest.VectorStore) error {
+		if err := target.Replace(ctx, docPath(2), chunks); err != nil {
+			return err
+		}
+		cancel()
+		return cancelled.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	wantHash(t, s, 1, "old")
+	if got := onlyCollection(); got != first {
+		t.Errorf("collection = %s, want still %s", got, first)
+	}
+
+	// A crashed rebuild left a collection behind.
+	crashed := &Store{client: s.client, alias: s.alias + "_rebuild", baseName: s.baseName}
+	replace(t, crashed, 3, newChunks(3, 1, "crashed"))
+
+	err = s.Rebuild(ctx, func(target ingest.VectorStore) error {
+		if hash, err := target.DocumentHash(ctx, docPath(3)); err != nil || hash != "" {
+			t.Errorf("the new store is not empty: %q, %v", hash, err)
+		}
+		if err := target.Replace(ctx, docPath(2), chunks); err != nil {
+			return err
+		}
+		wantHash(t, s, 1, "old") // still in use during the rebuild
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHash(t, s, 1, "")
+	wantHash(t, s, 2, "new")
+	if onlyCollection() == first {
+		t.Error("the old collection is still in use")
 	}
 }
 
