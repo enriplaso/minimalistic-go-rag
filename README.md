@@ -64,9 +64,15 @@ curl -N -X POST http://localhost:8080/api/chat \
 
 ### Running without Docker
 
-With the model servers and Qdrant running (e.g. `docker compose up -d llm embed qdrant`):
+Start the model servers and Qdrant with `docker-compose.dev.yml`, which makes them reachable from your machine, and point `ragserver` to them:
 
 ```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d llm embed qdrant
+
+export LLM_URL=http://localhost:8081/v1     # PowerShell: $env:LLM_URL = "http://localhost:8081/v1"
+export EMBED_URL=http://localhost:8082/v1
+export QDRANT_ADDR=localhost:6334
+
 go run ./cmd/ragserver ingest ./data   # index documents
 go run ./cmd/ragserver serve           # start the server on :8080
 
@@ -109,6 +115,8 @@ ragserver ingest ./data            # incremental: only new or changed files
 ragserver ingest ./data --prune    # also remove chunks of files that were deleted
 ragserver ingest ./data --rebuild  # full rebuild into a new collection, then switch over
 ```
+
+> `--prune`, `--rebuild` and the lock are planned, but not implemented yet. See the [development log](#development-log).
 
 ### How it works
 
@@ -329,7 +337,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **5. `files` adapter:** reads `.md` and `.txt` files from a folder
 - [x] **6. `llamacpp` adapter:** embeddings
 - [x] **7. `qdrant` adapter:** stores and replaces chunks
-- [ ] **8. Working `ragserver ingest`**, run against the real services
+- [x] **8. Working `ragserver ingest`**, run against the real services
 - [ ] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
 - [ ] **10. Ingest extras:** `--prune`, `--rebuild` and the lock
 

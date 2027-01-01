@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 )
 
 // embedBatchSize limits how many chunks are sent to the embedding model at once.
@@ -41,6 +42,7 @@ func (s *Service) IngestFolder(ctx context.Context, folder string) (Stats, error
 			return err
 		}
 		if indexed {
+			log.Printf("indexed %s", doc.Path)
 			stats.Indexed++
 		} else {
 			stats.Skipped++

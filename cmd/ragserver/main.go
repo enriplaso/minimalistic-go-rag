@@ -2,50 +2,101 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/enriplaso/minimalistic-go-rag/internal/adapters/files"
+	"github.com/enriplaso/minimalistic-go-rag/internal/adapters/llamacpp"
+	"github.com/enriplaso/minimalistic-go-rag/internal/adapters/qdrant"
+	"github.com/enriplaso/minimalistic-go-rag/internal/core/ingest"
 	"github.com/enriplaso/minimalistic-go-rag/internal/server"
 )
 
-const usage = "usage: ragserver serve | ragserver ingest <folder> [--prune] [--rebuild]"
+const usage = "usage: ragserver serve | ragserver ingest <folder>"
+
+// shutdownTimeout is how long running requests may take to finish when the server stops.
+const shutdownTimeout = 10 * time.Second
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	// Ctrl+C and "docker stop" cancel the context.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:])
+	stop()
+	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(args []string) error {
+func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
-
 	cfg, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 
-	switch args[0] {
-	case "serve":
-		return serve(cfg)
-	case "ingest":
-		return errors.New("ingest: not implemented yet")
+	switch {
+	case args[0] == "serve" && len(args) == 1:
+		return runServe(ctx, cfg)
+	case args[0] == "ingest" && len(args) == 2:
+		return runIngest(ctx, cfg, args[1])
 	default:
 		return errors.New(usage)
 	}
 }
 
-func serve(cfg config) error {
+func runServe(ctx context.Context, cfg config) error {
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           server.New(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServe() }()
 	log.Printf("listening on %s", srv.Addr)
-	return srv.ListenAndServe()
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+		log.Print("shutting down")
+		// ctx is already cancelled, so the shutdown needs its own.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+func runIngest(ctx context.Context, cfg config, folder string) error {
+	chunker, err := ingest.NewMarkdownChunker(cfg.ChunkSize, cfg.ChunkOverlap)
+	if err != nil {
+		return err
+	}
+	client, err := qdrant.NewClient(cfg.QdrantAddr)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	svc := ingest.NewService(
+		files.NewLoader(),
+		llamacpp.NewEmbedder(cfg.EmbedURL),
+		qdrant.New(client, cfg.Collection),
+		chunker,
+	)
+
+	start := time.Now()
+	stats, err := svc.IngestFolder(ctx, folder)
+	log.Printf("%d documents indexed, %d unchanged, in %s",
+		stats.Indexed, stats.Skipped, time.Since(start).Round(time.Millisecond))
+	return err
 }
