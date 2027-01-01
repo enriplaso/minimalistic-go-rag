@@ -18,6 +18,10 @@ x-llama: &llama
     LLAMA_CACHE: /models
   volumes:
     - models:/models
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+    interval: 10s
+    start_period: 30m # the first start downloads the model
   restart: unless-stopped
 
 services:

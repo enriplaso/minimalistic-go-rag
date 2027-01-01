@@ -327,7 +327,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **3. Chunker**, with unit tests
 - [x] **4. Ingest service**, tested with in-memory fakes
 - [x] **5. `files` adapter:** reads `.md` and `.txt` files from a folder
-- [ ] **6. `llamacpp` adapter:** embeddings
+- [x] **6. `llamacpp` adapter:** embeddings
 - [ ] **7. `qdrant` adapter:** stores and replaces chunks
 - [ ] **8. Working `ragserver ingest`**, run against the real services
 - [ ] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
