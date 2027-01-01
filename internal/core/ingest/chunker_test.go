@@ -8,19 +8,19 @@ import (
 	"unicode/utf8"
 )
 
-func mustChunker(t *testing.T, size, overlap int) *Chunker {
+func mustChunker(t *testing.T, size, overlap int) *MarkdownChunker {
 	t.Helper()
-	c, err := NewChunker(size, overlap)
+	c, err := NewMarkdownChunker(size, overlap)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func TestNewChunkerRejectsInvalidSettings(t *testing.T) {
+func TestNewMarkdownChunkerRejectsInvalidSettings(t *testing.T) {
 	for _, tt := range [][2]int{{0, 0}, {100, 100}, {100, -1}} {
-		if _, err := NewChunker(tt[0], tt[1]); err == nil {
-			t.Errorf("NewChunker(%d, %d): expected an error", tt[0], tt[1])
+		if _, err := NewMarkdownChunker(tt[0], tt[1]); err == nil {
+			t.Errorf("NewMarkdownChunker(%d, %d): expected an error", tt[0], tt[1])
 		}
 	}
 }
@@ -29,31 +29,31 @@ func TestSplitSections(t *testing.T) {
 	tests := []struct {
 		name    string
 		content string
-		want    []piece
+		want    []Piece
 	}{
 		{"empty", " \n\n", nil},
-		{"plain text", "Hello.\n\nWorld.", []piece{{"", "Hello.\n\nWorld."}}},
+		{"plain text", "Hello.\n\nWorld.", []Piece{{"", "Hello.\n\nWorld."}}},
 		{
 			"heading path",
 			"Intro\n# Leave\n## Vacation\n30 days\n## Sick ##\nCall us\n# Travel\nBy train",
-			[]piece{
+			[]Piece{
 				{"", "Intro"},
 				{"Leave > Vacation", "30 days"},
 				{"Leave > Sick", "Call us"},
 				{"Travel", "By train"},
 			},
 		},
-		{"BOM and CRLF", "\ufeff# Title\r\na\r\nb\r\n", []piece{{"Title", "a\nb"}}},
-		{"not a heading", "#hashtag", []piece{{"", "#hashtag"}}},
+		{"BOM and CRLF", "\ufeff# Title\r\na\r\nb\r\n", []Piece{{"Title", "a\nb"}}},
+		{"not a heading", "#hashtag", []Piece{{"", "#hashtag"}}},
 		{
 			"comment in code block",
 			"# Setup\n````sh\n```\n# comment\n````\n# Next\ntext",
-			[]piece{{"Setup", "````sh\n```\n# comment\n````"}, {"Next", "text"}},
+			[]Piece{{"Setup", "````sh\n```\n# comment\n````"}, {"Next", "text"}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := mustChunker(t, 100, 10).split(tt.content); !reflect.DeepEqual(got, tt.want) {
+			if got := mustChunker(t, 100, 10).Split(tt.content); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})

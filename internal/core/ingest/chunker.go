@@ -12,46 +12,53 @@ var (
 	fenceRe   = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
 )
 
-// Chunker splits Markdown or plain text into overlapping pieces.
-type Chunker struct {
+// Chunker splits the content of a document into pieces, in order.
+// It is not a port: implementations are pure logic without external systems.
+type Chunker interface {
+	Split(content string) []Piece
+}
+
+// MarkdownChunker splits Markdown or plain text into overlapping pieces.
+type MarkdownChunker struct {
 	size    int
 	overlap int
 }
 
-// NewChunker returns a Chunker for pieces of at most size characters, where neighbouring
-// pieces of a section share up to overlap characters.
-func NewChunker(size, overlap int) (*Chunker, error) {
+// NewMarkdownChunker returns a MarkdownChunker for pieces whose text has at most size
+// characters, not counting the heading. Neighbouring pieces of a section
+// share up to overlap characters.
+func NewMarkdownChunker(size, overlap int) (*MarkdownChunker, error) {
 	if overlap < 0 || overlap >= size {
 		return nil, errors.New("chunk overlap must be at least 0 and smaller than the chunk size")
 	}
-	return &Chunker{size: size, overlap: overlap}, nil
+	return &MarkdownChunker{size: size, overlap: overlap}, nil
 }
 
-// piece is a part of a section. The size limit applies to text, not to heading.
-type piece struct {
-	heading string
-	text    string
+// Piece is a part of a document section, before it becomes a Chunk.
+type Piece struct {
+	Heading string // heading path, e.g. "Leave > Vacation"; may be empty
+	Text    string
 }
 
-// split cuts content at its headings, then cuts sections that are too long.
+// Split cuts content at its headings, then cuts sections that are too long.
 // Sections without text only appear in the heading path of their subsections.
-func (c *Chunker) split(content string) []piece {
-	var pieces []piece
+func (c *MarkdownChunker) Split(content string) []Piece {
+	var pieces []Piece
 	for _, s := range sections(content) {
-		for _, text := range c.splitText(s.text) {
-			pieces = append(pieces, piece{heading: s.heading, text: text})
+		for _, text := range c.splitText(s.Text) {
+			pieces = append(pieces, Piece{Heading: s.Heading, Text: text})
 		}
 	}
 	return pieces
 }
 
 // sections splits content at "#" headings, ignoring those inside fenced code blocks.
-func sections(content string) []piece {
+func sections(content string) []Piece {
 	content = strings.TrimPrefix(content, "\ufeff")
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 
 	var (
-		result []piece
+		result []Piece
 		path   [6]string // current heading of each level
 		body   []string
 		fence  string // opening marker of the current code block
@@ -63,9 +70,9 @@ func sections(content string) []piece {
 				headings = append(headings, h)
 			}
 		}
-		result = append(result, piece{
-			heading: strings.Join(headings, " > "),
-			text:    strings.Join(body, "\n"),
+		result = append(result, Piece{
+			Heading: strings.Join(headings, " > "),
+			Text:    strings.Join(body, "\n"),
 		})
 		body = nil
 	}
@@ -91,7 +98,7 @@ func sections(content string) []piece {
 }
 
 // splitText cuts text into pieces of at most c.size characters.
-func (c *Chunker) splitText(text string) []string {
+func (c *MarkdownChunker) splitText(text string) []string {
 	runes := []rune(strings.TrimSpace(text))
 	var result []string
 	for start := 0; start < len(runes); {
@@ -113,7 +120,7 @@ func (c *Chunker) splitText(text string) []string {
 // cut returns where to end a piece within window: after the last paragraph, line,
 // sentence or word, in that order. The result is always greater than c.overlap,
 // so that every piece advances.
-func (c *Chunker) cut(window []rune) int {
+func (c *MarkdownChunker) cut(window []rune) int {
 	// Don't cut in the first half, which would produce tiny pieces.
 	lowest := max(len(window)/2, c.overlap+1)
 
@@ -141,7 +148,7 @@ func (c *Chunker) cut(window []rune) int {
 
 // overlapStart returns where the piece after end starts: up to c.overlap characters
 // earlier, at the beginning of a word if there is one.
-func (c *Chunker) overlapStart(runes []rune, end int) int {
+func (c *MarkdownChunker) overlapStart(runes []rune, end int) int {
 	start := end - c.overlap
 	if start == end || unicode.IsSpace(runes[start-1]) {
 		return start

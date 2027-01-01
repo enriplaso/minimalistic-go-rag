@@ -15,11 +15,11 @@ type Service struct {
 	loader   Loader
 	embedder Embedder
 	store    VectorStore
-	chunker  *Chunker
+	chunker  Chunker
 }
 
-// NewService returns a Service using the given ports.
-func NewService(loader Loader, embedder Embedder, store VectorStore, chunker *Chunker) *Service {
+// NewService returns a Service using the given ports and chunker.
+func NewService(loader Loader, embedder Embedder, store VectorStore, chunker Chunker) *Service {
 	return &Service{loader: loader, embedder: embedder, store: store, chunker: chunker}
 }
 
@@ -66,14 +66,14 @@ func (s *Service) IngestDocument(ctx context.Context, doc Document) (bool, error
 	}
 
 	var chunks []Chunk
-	for i, p := range s.chunker.split(doc.Content) {
+	for i, p := range s.chunker.Split(doc.Content) {
 		chunks = append(chunks, Chunk{
 			ID:      chunkID(doc.Path, i),
 			DocPath: doc.Path,
 			DocHash: hash,
 			Index:   i,
-			Heading: p.heading,
-			Text:    p.text,
+			Heading: p.Heading,
+			Text:    p.Text,
 		})
 	}
 

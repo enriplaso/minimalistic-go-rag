@@ -351,3 +351,5 @@ How this project is being built, step by step, and why in this order.
 **Embed first, then replace.** All chunks of a document are embedded before the store is touched. If the model fails, the old version stays searchable and the next run tries again.
 
 **Use cases grouped under `internal/core`.** `ingest` and `rag` stay separate packages, so neither can use the internals of the other, and each declares only the ports it needs. The shared folder makes the split between core and adapters visible in the tree.
+
+**The chunker is an interface, although it is not a port.** There is only one implementation (`MarkdownChunker`) and no external system behind it, so this is an exception to "add an interface only when needed". It makes explicit that the service only uses `Split`, and lets another strategy be added without changing the service.
