@@ -14,12 +14,13 @@ type Asker interface {
 		onSources func([]string) error, onToken func(string) error) error
 }
 
-// New returns the HTTP handler of the service.
-func New(asker Asker) http.Handler {
+// New returns the HTTP handler of the service. It accepts up to maxChats questions at the
+// same time, including those that wait for the model, and rejects further ones.
+func New(asker Asker, maxChats int) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.Handle("POST /api/chat", chatHandler(asker))
+	mux.Handle("POST /api/chat", chatHandler(asker, maxChats))
 	return mux
 }

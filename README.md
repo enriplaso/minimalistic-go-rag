@@ -172,7 +172,7 @@ event: error
 data: {"error": "the answer could not be generated"}
 ```
 
-Errors before the first event are returned as JSON (`{"error": "..."}`) with status `400` for an invalid request or `502` if a model or Qdrant is not available.
+Errors before the first event are returned as JSON (`{"error": "..."}`) with status `400` for an invalid request, `502` if a model or Qdrant is not available, or `503` if too many questions are being answered (see `MAX_CHATS`).
 
 `message` may have at most 1000 characters. `history` is optional. The API keeps no state, so the client sends recent messages with each request. Only the latest 1500 characters of them are used, and only `message` is used to search the documents.
 
@@ -195,6 +195,7 @@ All settings are environment variables (see `docker-compose.yml`).
 | `MIN_SCORE`     | `0.45`                | Minimum similarity for a chunk to count  |
 | `CHUNK_SIZE`    | `1500`                | Max characters per chunk (ingest)        |
 | `CHUNK_OVERLAP` | `200`                 | Overlap between chunks (ingest)          |
+| `MAX_CHATS`     | `12`                  | Questions answered or waiting at the same time, per replica. Further ones get `503` |
 | `COMPANY_NAME`  | `ACME`                | Used in the system prompt                |
 
 If you raise `TOP_K` or `CHUNK_SIZE`, also raise `--ctx-size` of the `llm` service. Documents, history, question and answer share the context of a chat, which is `--ctx-size` divided by `--parallel` (4096 tokens by default).
@@ -280,7 +281,7 @@ chat     := llamacpp.NewChat(cfg.LLMURL)
 store    := qdrant.New(qdrantClient, cfg.Collection)
 
 svc := rag.NewService(embedder, store, chat, rag.Options{TopK: cfg.TopK, MinScore: float32(cfg.MinScore), CompanyName: cfg.CompanyName})
-http.ListenAndServe(":"+cfg.Port, server.New(svc))
+http.ListenAndServe(":"+cfg.Port, server.New(svc, cfg.MaxChats))
 ```
 
 No dependency injection framework: dependencies are passed to constructors by hand.
@@ -401,3 +402,5 @@ How this project is being built, step by step, and why in this order.
 **`--prune` refuses an empty folder.** That is more likely a wrong path or a missing volume than the wish to delete everything. It also runs last, and only if every file was processed, because otherwise files that were not reached yet would look deleted.
 
 **A rebuild is all or nothing.** The new collection is filled under a temporary alias (`company_docs_rebuild`) and only replaces the old one when every document is indexed. If it is stopped, it has to start again, and it needs disk space for both collections. In return, users never see a mix of old and new vectors. The temporary alias also lets the next rebuild find and remove what a crashed one left behind.
+
+**Questions are limited, not queued without end.** The chat model answers 4 questions at a time (`--parallel`) and lets the others wait. With `MAX_CHATS` at 12, up to 8 wait, and further clients are told at once to try again, instead of waiting for minutes. The limit is shared by all users, so one client can still take every slot. Limits per user need some form of login first.

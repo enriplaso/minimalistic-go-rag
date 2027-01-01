@@ -18,6 +18,8 @@ const (
 	maxBodyBytes    = 256 << 10
 	maxMessageChars = 1000 // leaves room for the documents in the context of the model
 	answerTimeout   = 5 * time.Minute
+
+	retryAfterSeconds = "10" // suggested to clients when all slots are taken
 )
 
 type chatRequest struct {
@@ -28,11 +30,22 @@ type chatRequest struct {
 	} `json:"history"`
 }
 
-func chatHandler(asker Asker) http.HandlerFunc {
+func chatHandler(asker Asker, maxChats int) http.HandlerFunc {
+	slots := make(chan struct{}, maxChats)
 	return func(w http.ResponseWriter, r *http.Request) {
 		question, history, err := parseChatRequest(w, r)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		// Only now, so that a client that sends its request slowly doesn't occupy a slot.
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			w.Header().Set("Retry-After", retryAfterSeconds)
+			writeError(w, http.StatusServiceUnavailable, "too many questions at the moment, please try again")
 			return
 		}
 

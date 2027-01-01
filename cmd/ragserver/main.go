@@ -95,7 +95,7 @@ func runServe(ctx context.Context, cfg config) error {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.New(svc),
+		Handler:           server.New(svc, cfg.MaxChats),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

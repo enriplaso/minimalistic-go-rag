@@ -10,6 +10,7 @@ x-ragserver: &ragserver
     MIN_SCORE: "0.45"
     CHUNK_SIZE: "1500"
     CHUNK_OVERLAP: "200"
+    MAX_CHATS: "12"
     COMPANY_NAME: ${COMPANY_NAME:-ACME}
 
 x-llama: &llama

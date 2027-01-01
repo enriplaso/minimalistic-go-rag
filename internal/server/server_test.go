@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/enriplaso/minimalistic-go-rag/internal/core/rag"
@@ -40,8 +41,12 @@ func (f *fakeAsker) Ask(_ context.Context, question string, history []rag.Messag
 }
 
 func post(asker Asker, body string) *httptest.ResponseRecorder {
+	return postTo(New(asker, 1), body)
+}
+
+func postTo(h http.Handler, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	New(asker).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body)))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body)))
 	return w
 }
 
@@ -100,9 +105,51 @@ func TestChatErrorsHideDetails(t *testing.T) {
 	}
 }
 
+// blockingAsker answers once release is closed.
+type blockingAsker struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingAsker) Ask(context.Context, string, []rag.Message, func([]string) error, func(string) error) error {
+	b.started <- struct{}{}
+	<-b.release
+	return nil
+}
+
+func TestChatLimitsQuestions(t *testing.T) {
+	const maxChats = 2
+	asker := &blockingAsker{started: make(chan struct{}, maxChats+1), release: make(chan struct{})}
+	h := New(asker, maxChats)
+
+	var wg sync.WaitGroup
+	for range maxChats {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if w := postTo(h, `{"message": "Hi"}`); w.Code != http.StatusOK {
+				t.Errorf("accepted question: status %d", w.Code)
+			}
+		}()
+		<-asker.started
+	}
+
+	w := postTo(h, `{"message": "Hi"}`)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Errorf("status %d, headers %v, want 503 with Retry-After", w.Code, w.Header())
+	}
+
+	// Finished questions make room for new ones.
+	close(asker.release)
+	wg.Wait()
+	if w := postTo(h, `{"message": "Hi"}`); w.Code != http.StatusOK {
+		t.Errorf("after the others finished: status %d, want 200", w.Code)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	w := httptest.NewRecorder()
-	New(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	New(nil, 1).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if w.Code != http.StatusOK {
 		t.Errorf("status %d, want 200", w.Code)
 	}

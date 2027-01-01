@@ -19,6 +19,7 @@ type config struct {
 	ChunkSize    int
 	ChunkOverlap int
 	CompanyName  string
+	MaxChats     int
 }
 
 // loadConfig reads the environment, falling back to the defaults for unset or empty variables.
@@ -32,19 +33,23 @@ func loadConfig() (config, error) {
 		CompanyName: env("COMPANY_NAME", "ACME"),
 	}
 
-	var errTopK, errScore, errSize, errOverlap error
+	var errTopK, errScore, errSize, errOverlap, errChats error
 	cfg.TopK, errTopK = envParse("TOP_K", 5, strconv.Atoi)
 	cfg.MinScore, errScore = envParse("MIN_SCORE", 0.45, func(s string) (float64, error) {
 		return strconv.ParseFloat(s, 64)
 	})
 	cfg.ChunkSize, errSize = envParse("CHUNK_SIZE", 1500, strconv.Atoi)
 	cfg.ChunkOverlap, errOverlap = envParse("CHUNK_OVERLAP", 200, strconv.Atoi)
-	if err := errors.Join(errTopK, errScore, errSize, errOverlap); err != nil {
+	cfg.MaxChats, errChats = envParse("MAX_CHATS", 12, strconv.Atoi)
+	if err := errors.Join(errTopK, errScore, errSize, errOverlap, errChats); err != nil {
 		return config{}, err
 	}
 
 	if cfg.TopK < 1 {
 		return config{}, errors.New("TOP_K must be at least 1")
+	}
+	if cfg.MaxChats < 1 {
+		return config{}, errors.New("MAX_CHATS must be at least 1")
 	}
 	if cfg.ChunkOverlap < 0 || cfg.ChunkOverlap >= cfg.ChunkSize {
 		return config{}, errors.New("CHUNK_OVERLAP must be at least 0 and smaller than CHUNK_SIZE")
