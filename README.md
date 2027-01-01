@@ -310,6 +310,14 @@ go test -tags=integration ./...        # also adapter tests against real Qdrant 
 | HTTP (`server`) | `net/http/httptest` with a fake service, including SSE output |
 | Adapters (`adapters/*`) | Integration tests against real services (e.g. via `testcontainers-go`), behind the `integration` build tag so they don't run on every `go test` |
 
+### Demo data
+
+`testdata/docs` holds documents of a fictional company in English and German, and [`testdata/questions.md`](testdata/questions.md) has questions with the expected answers. To index them without copying anything to `data/`:
+
+```bash
+docker compose run --rm -v "${PWD}/testdata/docs:/data:ro" ingest
+```
+
 ## Scaling
 
 `ragserver serve` is stateless, so scale it freely. The chat model is the bottleneck:
