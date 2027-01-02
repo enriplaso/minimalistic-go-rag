@@ -130,6 +130,7 @@ func runIngest(ctx context.Context, cfg config, folder string, opts ingest.Optio
 		files.NewLoader(),
 		llamacpp.NewEmbedder(cfg.EmbedURL),
 		qdrant.New(client, cfg.Collection),
+		qdrant.NewLocker(client, cfg.Collection),
 		chunker,
 	)
 

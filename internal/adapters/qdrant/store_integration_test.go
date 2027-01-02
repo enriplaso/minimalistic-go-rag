@@ -4,6 +4,7 @@ package qdrant
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/qdrant/go-client/qdrant"
 
@@ -34,7 +34,8 @@ func newTestStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alias := fmt.Sprintf("test_%d", time.Now().UnixNano())
+	t.Parallel() // every test has its own collections
+	alias := "test_" + rand.Text()
 	t.Cleanup(func() {
 		defer client.Close()
 		names, err := client.ListCollections(context.Background())

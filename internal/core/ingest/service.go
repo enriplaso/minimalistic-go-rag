@@ -22,13 +22,14 @@ type Service struct {
 	loader   Loader
 	embedder Embedder
 	store    RebuildableStore
+	locker   Locker
 
 	chunker Chunker // domain logic, not a port
 }
 
 // NewService returns a Service using the given ports and chunker.
-func NewService(loader Loader, embedder Embedder, store RebuildableStore, chunker Chunker) *Service {
-	return &Service{loader: loader, embedder: embedder, store: store, chunker: chunker}
+func NewService(loader Loader, embedder Embedder, store RebuildableStore, locker Locker, chunker Chunker) *Service {
+	return &Service{loader: loader, embedder: embedder, store: store, locker: locker, chunker: chunker}
 }
 
 // Options are the settings of a run.
@@ -47,7 +48,19 @@ type Stats struct {
 // IngestFolder indexes all documents of a folder, one at a time. It stops at the first error;
 // the next run skips the documents that were already indexed, except for a rebuild, which
 // starts again. Prune has no effect on a rebuild, as that only contains the folder anyway.
+//
+// Only one run is possible at a time. If there is another one, it returns ErrLocked.
 func (s *Service) IngestFolder(ctx context.Context, folder string, opts Options) (Stats, error) {
+	var stats Stats
+	err := s.locker.WithLock(ctx, func(ctx context.Context) error {
+		var err error
+		stats, err = s.run(ctx, folder, opts)
+		return err
+	})
+	return stats, err
+}
+
+func (s *Service) run(ctx context.Context, folder string, opts Options) (Stats, error) {
 	if !opts.Rebuild {
 		return s.ingestFolder(ctx, s.store, folder, opts.Prune)
 	}
@@ -121,7 +134,7 @@ func pruneStore(ctx context.Context, store VectorStore, present map[string]bool)
 }
 
 // IngestDocument indexes one document, replacing its previous version.
-// It reports false if the document is unchanged and was skipped.
+// It reports false if the document is unchanged and was skipped. It does not take the lock.
 func (s *Service) IngestDocument(ctx context.Context, doc Document) (bool, error) {
 	return s.ingestDocument(ctx, s.store, doc)
 }

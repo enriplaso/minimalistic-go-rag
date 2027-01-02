@@ -7,5 +7,6 @@ import (
 
 var (
 	_ ingest.RebuildableStore = (*Store)(nil)
+	_ ingest.Locker           = (*Locker)(nil)
 	_ rag.VectorStore         = (*Store)(nil)
 )

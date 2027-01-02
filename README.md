@@ -118,8 +118,6 @@ ragserver ingest ./data --rebuild  # full rebuild into a new collection, then sw
 
 With Docker Compose, give the whole command to add an option: `docker compose run --rm ingest ingest /data --prune`.
 
-> The lock is planned, but not implemented yet. See the [development log](#development-log).
-
 ### How it works
 
 | Mechanism | What it does | Why |
@@ -135,8 +133,44 @@ With Docker Compose, give the whole command to add an option: `docker compose ru
 
 ### Rules
 
-- **Run one ingest at a time.** Two concurrent runs can interleave deletes and inserts. Start ingest from a single place, e.g. a Kubernetes CronJob with `concurrencyPolicy: Forbid` or one CI pipeline. `ingest` also takes a lock at startup and exits if another run holds it.
+- **Only one ingest runs at a time.** Two concurrent runs could interleave deletes and inserts, and a run during a rebuild would lose its changes. `ingest` therefore takes a [lock](#the-ingest-lock). If you start it automatically, still use a single place, e.g. a Kubernetes CronJob with `concurrencyPolicy: Forbid` or one CI pipeline, so that runs are not rejected.
 - **Use `--rebuild` whenever the embedding model or chunk settings change.** Vectors from different models, or chunks cut differently, must not be mixed in one collection.
+
+### The ingest lock
+
+Only one `ingest` can run at a time per `COLLECTION`, even if you start it on several machines. The lock is kept in Qdrant, because that is what all instances share. `serve` only reads and needs no lock, so you can run as many replicas of it as you like.
+
+The lock is a single record in its own collection (`company_docs_lock`):
+
+```
+owner:     a random ID of the run that holds the lock
+heartbeat: a number that this run increases every 10 seconds
+```
+
+```mermaid
+flowchart TD
+    A[ingest starts] --> B{Is there a lock?}
+    B -- no --> C[Create it and run]
+    B -- yes --> D{Does the heartbeat<br/>change within 60 s?}
+    D -- yes --> E[Exit: another ingest is running]
+    D -- no --> F[Take over the lock and run]
+    D -- lock removed --> C
+    C --> G[Remove the lock at the end]
+    F --> G
+```
+
+| Situation | What happens |
+|---|---|
+| Another run is active | The new run sees the heartbeat change, usually within about 10 seconds, and exits with an error. If the other run finishes in the meantime, the new one starts. |
+| A run fails or is stopped (Ctrl+C, `docker stop`) | It removes its lock before it exits. |
+| A run crashes or is killed | Its lock stays, but the heartbeat stops. The next run takes over after 60 seconds. |
+| A run loses its lock, e.g. because the computer was asleep or Qdrant was not reachable | It notices at its next heartbeat, or after about 30 seconds without contact, and stops with an error. |
+
+**Why two runs can't both get the lock:** checking and writing is a single step in Qdrant. A run never asks "is it free?" and then writes. It says "create this record only if there is none", or "replace it only if owner and heartbeat are still the ones I saw". Of several competing runs, only the first succeeds. Afterwards, each one reads the record to see whether it is the owner.
+
+**Why a counter and not a time:** the clocks of two machines may differ. A waiting run only checks whether the number changes, and measures the 60 seconds with its own clock.
+
+**Limits:** a run that freezes for more than a minute and then wakes up can still write for a few seconds, until it notices that the lock is gone. If that happens, run `ingest --rebuild`. The lock also relies on a single Qdrant server and has not been tested with a Qdrant cluster.
 
 ## API
 
@@ -363,7 +397,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **9. RAG:** search, prompt building, chat model and streaming `POST /api/chat`
 - [x] **10. `--prune`:** deletes documents whose file is gone
 - [x] **11. `--rebuild`:** builds a new collection and switches the alias
-- [ ] **12. Lock:** only one ingest at a time
+- [x] **12. Lock:** only one ingest at a time
 
 ### Decisions
 
@@ -404,3 +438,5 @@ How this project is being built, step by step, and why in this order.
 **A rebuild is all or nothing.** The new collection is filled under a temporary alias (`company_docs_rebuild`) and only replaces the old one when every document is indexed. If it is stopped, it has to start again, and it needs disk space for both collections. In return, users never see a mix of old and new vectors. The temporary alias also lets the next rebuild find and remove what a crashed one left behind.
 
 **Questions are limited, not queued without end.** The chat model answers 4 questions at a time (`--parallel`) and lets the others wait. With `MAX_CHATS` at 12, up to 8 wait, and further clients are told at once to try again, instead of waiting for minutes. The limit is shared by all users, so one client can still take every slot. Limits per user need some form of login first.
+
+**The ingest lock is kept in Qdrant.** A lock file only works on one machine, and the data folder is mounted read-only. Redis or Postgres would be one more service just for a lock. Qdrant is already shared by all instances and supports conditional writes, which is all a lock needs. See [The ingest lock](#the-ingest-lock).

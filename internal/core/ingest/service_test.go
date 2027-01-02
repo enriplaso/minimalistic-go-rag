@@ -71,9 +71,19 @@ func (f fakeStore) Rebuild(_ context.Context, fill func(VectorStore) error) erro
 	return nil
 }
 
+// fakeLocker fails with err, or calls fn without a lock.
+type fakeLocker struct{ err error }
+
+func (f fakeLocker) WithLock(ctx context.Context, fn func(context.Context) error) error {
+	if f.err != nil {
+		return f.err
+	}
+	return fn(ctx)
+}
+
 func ingestDocs(t *testing.T, e *fakeEmbedder, s fakeStore, docs ...Document) (Stats, error) {
 	t.Helper()
-	svc := NewService(fakeLoader(docs), e, s, mustChunker(t, 100, 10))
+	svc := NewService(fakeLoader(docs), e, s, fakeLocker{}, mustChunker(t, 100, 10))
 	return svc.IngestFolder(context.Background(), "data", Options{})
 }
 
@@ -165,7 +175,7 @@ func TestPrune(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			store := fakeStore{"gone.md": {{DocHash: "old"}}}
-			svc := NewService(fakeLoader(tt.docs), tt.embedder, store, mustChunker(t, 100, 10))
+			svc := NewService(fakeLoader(tt.docs), tt.embedder, store, fakeLocker{}, mustChunker(t, 100, 10))
 			stats, err := svc.IngestFolder(context.Background(), "data", Options{Prune: tt.prune})
 			if (err != nil) != tt.wantErr {
 				t.Errorf("err = %v, want an error: %v", err, tt.wantErr)
@@ -187,7 +197,7 @@ func TestRebuild(t *testing.T) {
 		if _, err := ingestDocs(t, &fakeEmbedder{}, store, doc, Document{"gone.md", "old"}); err != nil {
 			t.Fatal(err)
 		}
-		svc := NewService(fakeLoader(docs), embedder, store, mustChunker(t, 100, 10))
+		svc := NewService(fakeLoader(docs), embedder, store, fakeLocker{}, mustChunker(t, 100, 10))
 		stats, err := svc.IngestFolder(context.Background(), "data", Options{Rebuild: true})
 		return stats, store, err
 	}
@@ -203,6 +213,20 @@ func TestRebuild(t *testing.T) {
 	}
 	if _, store, err := run(&fakeEmbedder{}); !errors.Is(err, errNoDocuments) || len(store) != 2 {
 		t.Errorf("empty folder: err = %v, store = %v, want the old content", err, store)
+	}
+}
+
+func TestIngestNeedsLock(t *testing.T) {
+	for _, opts := range []Options{{}, {Prune: true}, {Rebuild: true}} {
+		store := fakeStore{"old.md": {{DocHash: "old"}}}
+		svc := NewService(fakeLoader{{"hr.md", "30 days"}}, &fakeEmbedder{}, store,
+			fakeLocker{err: ErrLocked}, mustChunker(t, 100, 10))
+		if _, err := svc.IngestFolder(context.Background(), "data", opts); !errors.Is(err, ErrLocked) {
+			t.Errorf("%+v: err = %v, want ErrLocked", opts, err)
+		}
+		if len(store) != 1 || store["old.md"] == nil {
+			t.Errorf("%+v: the store was changed: %v", opts, store)
+		}
 	}
 }
 

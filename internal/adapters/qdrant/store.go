@@ -35,6 +35,7 @@ type Store struct {
 	client   *qdrant.Client
 	alias    string
 	baseName string // start of the name of new collections
+	created  string // name of the collection that this Store created, if any
 }
 
 // New returns a Store that accesses its collection through the given alias.
@@ -156,6 +157,7 @@ func (s *Store) ensureCollection(ctx context.Context, dimensions int) error {
 	if err != nil {
 		return err
 	}
+	s.created = name
 	// Chunks are looked up by document, which would be slow without an index.
 	_, err = s.client.CreateFieldIndex(ctx, &qdrant.CreateFieldIndexCollection{
 		CollectionName: name,

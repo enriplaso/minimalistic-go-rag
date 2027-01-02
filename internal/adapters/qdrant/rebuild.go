@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/qdrant/go-client/qdrant"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/enriplaso/minimalistic-go-rag/internal/core/ingest"
 )
@@ -30,7 +32,7 @@ func (s *Store) Rebuild(ctx context.Context, fill func(ingest.VectorStore) error
 		// ctx may be cancelled, but the cleanup should still run.
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		return errors.Join(err, staging.drop(cleanupCtx))
+		return errors.Join(err, staging.dropCreated(cleanupCtx))
 	}
 	if old != "" {
 		if err := s.client.DeleteCollection(ctx, old); err != nil {
@@ -78,6 +80,19 @@ func (s *Store) collection(ctx context.Context) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// dropCreated deletes the collection that s created, if it still exists. Unlike drop, it can't
+// delete the collection of another rebuild that has started after this one lost the lock.
+func (s *Store) dropCreated(ctx context.Context) error {
+	if s.created == "" {
+		return nil
+	}
+	err := s.client.DeleteCollection(ctx, s.created)
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
 }
 
 // drop deletes the collection behind the alias, if there is one. Qdrant removes the alias with it.
