@@ -241,7 +241,9 @@ If you raise `TOP_K` or `CHUNK_SIZE`, also raise `--ctx-size` of the `llm` servi
 | Chat       | Qwen2.5-1.5B-Instruct (Q4_K_M, GGUF) | ~1 GB   |
 | Embeddings | bge-m3 (GGUF)                        | ~0.6 GB |
 
-Any GGUF model works. Change the `-hf` argument of the `llm` or `embed` service in `docker-compose.yml`. If you change the embedding model, run `ragserver ingest ./data --rebuild`, since vectors from different models aren't compatible. Until the rebuild is finished, chat answers are unreliable or fail, because questions are already embedded with the new model while the stored vectors are still from the old one. Plan this for a quiet time.
+See the [benchmark](#chat-model-benchmark) for a comparison with larger chat models. With a slower model, also lower `MAX_CHATS`: an answer is stopped after 5 minutes, including the time it waits.
+
+Any GGUF model works, but check its license. Change the `-hf` argument of the `llm` or `embed` service in `docker-compose.yml`. If you change the embedding model, run `ragserver ingest ./data --rebuild`, since vectors from different models aren't compatible. Until the rebuild is finished, chat answers are unreliable or fail, because questions are already embedded with the new model while the stored vectors are still from the old one. Plan this for a quiet time.
 
 ## Project structure
 
@@ -355,6 +357,42 @@ go test -tags=integration ./...        # also adapter tests against real Qdrant 
 docker compose run --rm -v "${PWD}/testdata/docs:/data:ro" ingest
 ```
 
+### Chat model benchmark
+
+Does a larger chat model give better answers? Three sizes of Qwen2.5-Instruct (all Q4_K_M) answered the 21 [demo questions](testdata/questions.md) three times each, 63 answers per model. Everything else was the same: documents, prompt, settings and embedding model.
+
+| | 1.5B (default) | 3B | 7B |
+|---|---|---|---|
+| **Answers without a factual error** | 55 of 63 (87%) | 55 of 63 (87%) | 57 of 63 (90%) |
+| **Questions right in all 3 rounds** | 17 of 21 | 18 of 21 | 19 of 21 |
+| No invented answer if the documents have none | 5 of 9 | 9 of 9 | 9 of 9 |
+| Answers in the wrong language | 7 | 7 | 6 |
+| **One user:** first word / full answer (median) | 3.2 s / 3.8 s | 6.6 s / 7.6 s | 15.4 s / 17.9 s |
+| **Four at a time:** full answer, median / slowest | 12 s / 42 s | 25 s / 76 s | 57 s / 179 s |
+| Answers per minute, four at a time | 15 | 8 | 3.4 |
+| Memory of the `llm` container | 1.2 GB | 3.1 GB | 4.7 GB |
+| License | Apache 2.0 | Qwen Research (non-commercial) | Apache 2.0 |
+
+Every model passed 15 of the 21 questions in all rounds. These are the other six:
+
+| Question | 1.5B | 3B | 7B | What went wrong |
+|---|---|---|---|---|
+| Can I work from Spain for two weeks? | 3/3 | **0/3** | **0/3** | "Working from outside the EU is not possible", although Spain is in the EU |
+| Wie erreiche ich den IT-Support? | **0/3** | 1/3 | **0/3** | 1.5B and 7B give the right contact but wrong hours, 3B describes the customer support instead |
+| How much can a hotel in Munich cost? | 2/3 | 3/3 | 3/3 | 120 euros, the limit for other cities |
+| Darf ich von Berlin nach München fliegen? | 3/3 | **0/3** | 3/3 | "Yes, in Economy Class", although domestic flights are not allowed |
+| Gibt es eine Kantine? | **0/3** | 3/3 | 3/3 | Invents a canteen |
+| What is the capital of France? | 2/3 | 3/3 | 3/3 | "Paris", from its own knowledge |
+
+**Conclusion:** 1.5B stays the default. On a CPU, 7B takes almost five times as long and is only slightly more accurate. Its real advantage is that, like 3B, it did not invent answers in this test. If that matters most and you have a GPU, use 7B. 3B has no advantage that makes up for its license.
+
+**How it was measured:**
+
+- AMD Ryzen 9 5900HX (laptop), no GPU, Docker with 16 threads and 8 GB RAM, `--parallel 4 --ctx-size 16384 --cache-ram 0`, one model at a time. Round 1 asked one question at a time, rounds 2 and 3 four at a time.
+- The answers were graded by Claude, which read each one and compared it with the documents. Wrong means a false statement, or an answer about something else. Missing details (e.g. the March 31 deadline) and the wrong language did not count as wrong.
+- One 7B answer was lost by the test script and asked again under the same load.
+- 21 questions are few: a difference of one or two says little. The three rounds mostly repeat the same answers, so they do not make up for that. Test with your own documents before you decide.
+
 ## Scaling
 
 `ragserver serve` is stateless, so scale it freely. The chat model is the bottleneck:
@@ -398,6 +436,7 @@ How this project is being built, step by step, and why in this order.
 - [x] **10. `--prune`:** deletes documents whose file is gone
 - [x] **11. `--rebuild`:** builds a new collection and switches the alias
 - [x] **12. Lock:** only one ingest at a time
+- [x] **13. Chat model benchmark:** 1.5B, 3B and 7B compared on the demo questions
 
 ### Decisions
 
@@ -429,7 +468,9 @@ How this project is being built, step by step, and why in this order.
 
 **`MIN_SCORE` is 0.45.** In a test with 13 chunks and 19 questions in German and English, the right chunk always scored 0.48 or more, and questions without an answer in the documents 0.44 or less. The first default of 0.3 let unrelated chunks through. The value depends on the embedding model and the documents, so check it with your own.
 
-**The main rules are repeated after the question.** Four wordings of the prompt were compared on 12 questions. Only the one that repeats "answer only from the documents" next to the question kept the default model from using its own knowledge (e.g. for "What is the capital of France?"). It still mixes up languages at times and misses some answers, which a larger model should improve.
+**The main rules are repeated after the question.** Four wordings of the prompt were compared on 12 questions. Only the one that repeats "answer only from the documents" next to the question kept the default model from using its own knowledge (e.g. for "What is the capital of France?"). It still mixes up languages at times and gets some answers wrong. Larger models did not solve this, see the next decision.
+
+**The chat model stays at 1.5B.** The expectation was that a larger model would fix most wrong answers. The [benchmark](#chat-model-benchmark) did not confirm it: 3B and 7B invent less, but make new mistakes when reading the documents, and are two to five times slower on a CPU.
 
 **The client sees no error details.** They are written to the log, since they can contain internal addresses.
 
